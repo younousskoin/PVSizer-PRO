@@ -1,11 +1,5 @@
 {
-    "utilisateur_connecte": {
-        "identifiant": "younousskoin13@gmail.com",
-        "nom_complet": "Younoussa",
-        "role": "Utilisateur PVSizer PRO",
-        "organisation": "IST-Mamou",
-        "connecte_le": "2026-12-13 14:59:39"
-    },
+    "utilisateur_connecte": null,
     "comptes": {
         "ingenieur": {
             "nom_complet": "Ingénieur PV",
@@ -21,11 +15,11 @@
         }
     },
     "preferences": {
-        "theme": "Bleu Acier",
+        "theme": "Clair",
         "langue": "Français",
         "unite_systeme": "Métrique (SI)",
         "auto_sauvegarde": false,
-        "derniere_mise_a_jour": "2026-12-13 14:26:20"
+        "derniere_mise_a_jour": "2026-12-13 15:03:47"
     },
     "historique_connexions": [
         {
@@ -69,6 +63,12 @@
             "nom_complet": "Younoussa",
             "date": "2026-12-13 14:59:39",
             "action": "connexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-13 15:05:17",
+            "action": "déconnexion"
         }
     ]
 }

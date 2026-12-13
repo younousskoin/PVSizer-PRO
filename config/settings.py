@@ -15,8 +15,8 @@ REGULATEURS_DB = os.path.join(DATA_DIR, "regulateurs.xlsx")
 IRRADIATIONS_DB = os.path.join(DATA_DIR, "irradiations.xlsx")
 LOGO_PATH = os.path.join(ASSETS_DIR, "logo.png")
 
-APP_TITLE = "PVSizer PRO V9 — Suite d'Ingénierie Photovoltaïque & Météorologie"
-APP_VERSION = "9.0.0"
+APP_TITLE = "PVSizer PRO — Ingénierie Photovoltaïque & Météorologie"
+APP_VERSION = "1.0.0"
 
 PR_DEFAULT = 0.80
 PERTES_CABLES_DEFAULT = 0.03

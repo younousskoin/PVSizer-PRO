@@ -1,10 +1,19 @@
 """Interface web locale (Streamlit) complète pour PVSizer PRO."""
 
+import base64
+import csv
+from datetime import datetime
+import io
+import json
 import os
+import re
 import sys
 import tempfile
-import streamlit as st
+import uuid
+import zipfile
 from matplotlib.figure import Figure
+from matplotlib.patches import FancyBboxPatch
+import streamlit as st
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
@@ -54,127 +63,1007 @@ from services.ingenierie_pro import calculer_cables_et_chutes_tension
 from services.export_pdf import generer_rapport_pdf
 
 
+THEMES_DISPONIBLES = [
+    "Clair",
+    "Bleu Acier",
+    "Sombre",
+    "Solaire Ambre",
+    "Émeraude Énergie",
+    "Ardoise Pro",
+]
+
+EQUIPEMENTS_PAR_DEFAUT = [
+    {"nom": "Éclairage LED intérieur", "puissance_w": 15.0, "quantite": 6, "heures_jour": 5.0, "facteur_demarrage": 1.0},
+    {"nom": "Réfrigérateur / Congélateur solaire", "puissance_w": 120.0, "quantite": 1, "heures_jour": 10.0, "facteur_demarrage": 3.0},
+    {"nom": "Téléviseur & Box / Routeur", "puissance_w": 85.0, "quantite": 1, "heures_jour": 5.0, "facteur_demarrage": 1.0},
+    {"nom": "Ordinateur portable & Chargeurs", "puissance_w": 65.0, "quantite": 2, "heures_jour": 4.0, "facteur_demarrage": 1.0},
+    {"nom": "Pompe / Ventilateur / Divers", "puissance_w": 250.0, "quantite": 1, "heures_jour": 2.0, "facteur_demarrage": 2.5},
+]
+
+VUES_RESULTATS = [
+    "Production, Conso & Cash-Flow",
+    "Irradiation, Température & PR",
+    "Scénarios kWc & Inclinaisons",
+    "Profil 24h (PV, Conso & Batterie)",
+    "Surplus, Déficit & Répartition CAPEX",
+    "Coûts Cumulés & Comparatif",
+]
+
+
+def _appliquer_equipements_par_defaut(proj: ProjetPV):
+    if not getattr(proj, "equipements", None):
+        proj.equipements = [dict(item) for item in EQUIPEMENTS_PAR_DEFAUT]
+
+
+def _logo_svg_data_uri(accent: str = "#38BDF8", sun: str = "#F59E0B", bg: str = "#0F172A") -> str:
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">'
+        f'<defs><linearGradient id="pvsGrad" x1="0%" y1="0%" x2="100%" y2="100%">'
+        f'<stop offset="0%" stop-color="{accent}"/><stop offset="100%" stop-color="#2563EB"/>'
+        f'</linearGradient></defs>'
+        f'<rect x="4" y="4" width="88" height="88" rx="22" fill="{bg}" stroke="{accent}" stroke-width="2.5"/>'
+        f'<circle cx="66" cy="28" r="10" fill="{sun}"/>'
+        f'<line x1="66" y1="11" x2="66" y2="15" stroke="{sun}" stroke-width="2.5" stroke-linecap="round"/>'
+        f'<line x1="66" y1="41" x2="66" y2="45" stroke="{sun}" stroke-width="2.5" stroke-linecap="round"/>'
+        f'<line x1="49" y1="28" x2="53" y2="28" stroke="{sun}" stroke-width="2.5" stroke-linecap="round"/>'
+        f'<line x1="79" y1="28" x2="83" y2="28" stroke="{sun}" stroke-width="2.5" stroke-linecap="round"/>'
+        f'<polygon points="22,52 54,44 68,66 36,74" fill="url(#pvsGrad)" stroke="#E2E8F0" stroke-width="1.5"/>'
+        f'<line x1="38" y1="48" x2="52" y2="70" stroke="#E2E8F0" stroke-width="1.2"/>'
+        f'<line x1="29" y1="63" x2="61" y2="55" stroke="#E2E8F0" stroke-width="1.2"/>'
+        f'<polyline points="18,80 34,80 40,75 46,85 52,80 78,80" fill="none" stroke="{sun}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>'
+        f'</svg>'
+    )
+    b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
 st.set_page_config(
     page_title="PVSizer PRO — Ingénierie Solaire & Météo",
-    page_icon=LOGO_PATH if LOGO_PATH and os.path.exists(LOGO_PATH) else None,
+    page_icon=LOGO_PATH if LOGO_PATH and os.path.exists(LOGO_PATH) else _logo_svg_data_uri(),
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
 
-def _injecter_css(theme: str):
-    dark = theme == "Sombre"
-    bg_page = "#0F172A" if dark else "#F1F5F9"
-    bg_card = "#1E293B" if dark else "#FFFFFF"
-    bg_soft = "#162032" if dark else "#F8FAFC"
-    txt_main = "#F8FAFC" if dark else "#0F2642"
-    txt_muted = "#94A3B8" if dark else "#475569"
-    border_col = "#334155" if dark else "#CBD5E1"
-    accent = "#38BDF8" if dark else "#1E40AF"
+def _palette(theme: str) -> dict:
+    if theme == "Sombre":
+        return {
+            "dark": True,
+            "bg_page": "radial-gradient(circle at 15% 0%, #1E293B 0%, #0B1120 55%, #050811 100%)",
+            "bg_card": "#111827",
+            "bg_soft": "#0F172A",
+            "txt_main": "#F8FAFC",
+            "txt_muted": "#94A3B8",
+            "border_col": "#1F2937",
+            "accent": "#38BDF8",
+            "accent_2": "#FBBF24",
+            "badge_bg": "rgba(56, 189, 248, 0.14)",
+            "btn_bg": "linear-gradient(135deg, #0284C7 0%, #2563EB 100%)",
+            "btn_txt": "#FFFFFF",
+            "shadow": "0 10px 24px -6px rgba(0, 0, 0, 0.50)",
+            "plot_bg": "#111827",
+            "grid_col": "#334155",
+        }
+    if theme == "Solaire Ambre":
+        return {
+            "dark": True,
+            "bg_page": "radial-gradient(circle at 85% 0%, #291D0B 0%, #111827 55%, #090D16 100%)",
+            "bg_card": "#171F2E",
+            "bg_soft": "#101622",
+            "txt_main": "#FFFBEB",
+            "txt_muted": "#CBD5E1",
+            "border_col": "#2B364B",
+            "accent": "#F59E0B",
+            "accent_2": "#38BDF8",
+            "badge_bg": "rgba(245, 158, 11, 0.16)",
+            "btn_bg": "linear-gradient(135deg, #D97706 0%, #EA580C 100%)",
+            "btn_txt": "#FFFFFF",
+            "shadow": "0 10px 24px -6px rgba(0, 0, 0, 0.50)",
+            "plot_bg": "#171F2E",
+            "grid_col": "#334155",
+        }
+    if theme == "Émeraude Énergie":
+        return {
+            "dark": False,
+            "bg_page": "linear-gradient(180deg, #ECFDF5 0%, #F8FAFC 50%, #E6F4F1 100%)",
+            "bg_card": "#FFFFFF",
+            "bg_soft": "#F4FBF8",
+            "txt_main": "#064E3B",
+            "txt_muted": "#475569",
+            "border_col": "#A7F3D0",
+            "accent": "#059669",
+            "accent_2": "#D97706",
+            "badge_bg": "rgba(5, 150, 105, 0.12)",
+            "btn_bg": "linear-gradient(135deg, #059669 0%, #0D9488 100%)",
+            "btn_txt": "#FFFFFF",
+            "shadow": "0 8px 20px -6px rgba(6, 78, 59, 0.10)",
+            "plot_bg": "#FFFFFF",
+            "grid_col": "#CBD5E1",
+        }
+    if theme == "Ardoise Pro":
+        return {
+            "dark": False,
+            "bg_page": "linear-gradient(180deg, #E2E8F0 0%, #F8FAFC 55%, #E2E8F0 100%)",
+            "bg_card": "#FFFFFF",
+            "bg_soft": "#F1F5F9",
+            "txt_main": "#1E293B",
+            "txt_muted": "#475569",
+            "border_col": "#94A3B8",
+            "accent": "#0284C7",
+            "accent_2": "#EAB308",
+            "badge_bg": "rgba(2, 132, 199, 0.12)",
+            "btn_bg": "linear-gradient(135deg, #334155 0%, #0284C7 100%)",
+            "btn_txt": "#FFFFFF",
+            "shadow": "0 8px 20px -6px rgba(30, 41, 59, 0.10)",
+            "plot_bg": "#FFFFFF",
+            "grid_col": "#CBD5E1",
+        }
+    if theme == "Clair":
+        return {
+            "dark": False,
+            "bg_page": "linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 55%, #F1F5F9 100%)",
+            "bg_card": "#FFFFFF",
+            "bg_soft": "#F8FAFC",
+            "txt_main": "#0F172A",
+            "txt_muted": "#64748B",
+            "border_col": "#E2E8F0",
+            "accent": "#0F766E",
+            "accent_2": "#EA580C",
+            "badge_bg": "rgba(15, 118, 110, 0.10)",
+            "btn_bg": "linear-gradient(135deg, #0F766E 0%, #0284C7 100%)",
+            "btn_txt": "#FFFFFF",
+            "shadow": "0 8px 20px -6px rgba(15, 23, 42, 0.08)",
+            "plot_bg": "#FFFFFF",
+            "grid_col": "#CBD5E1",
+        }
+    return {
+        "dark": False,
+        "bg_page": "linear-gradient(180deg, #E2E8F0 0%, #F1F5F9 45%, #E9EFF6 100%)",
+        "bg_card": "#FFFFFF",
+        "bg_soft": "#F8FAFC",
+        "txt_main": "#0F2642",
+        "txt_muted": "#475569",
+        "border_col": "#CBD5E1",
+        "accent": "#1D4ED8",
+        "accent_2": "#D97706",
+        "badge_bg": "rgba(29, 78, 216, 0.10)",
+        "btn_bg": "linear-gradient(135deg, #1E40AF 0%, #2563EB 100%)",
+        "btn_txt": "#FFFFFF",
+        "shadow": "0 8px 22px -6px rgba(15, 38, 66, 0.10)",
+        "plot_bg": "#FFFFFF",
+        "grid_col": "#CBD5E1",
+    }
 
+
+def _render_logo(pal: dict, size_px: int = 72):
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        st.image(LOGO_PATH, width=size_px)
+    else:
+        uri = _logo_svg_data_uri(
+            accent=pal["accent"],
+            sun=pal["accent_2"],
+            bg=pal["bg_soft"] if pal["dark"] else "#0F2642",
+        )
+        st.markdown(
+            f'<img src="{uri}" width="{size_px}" height="{size_px}" '
+            f'style="border-radius:16px; display:block;" alt="Logo PVSizer PRO" />',
+            unsafe_allow_html=True,
+        )
+
+
+def _injecter_css(pal: dict):
     st.markdown(
         f"""
         <style>
             .stApp {{
-                background-color: {bg_page};
-                color: {txt_main};
-                font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+                background: {pal["bg_page"]};
+                color: {pal["txt_main"]};
+                font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
             }}
             .block-container {{
                 padding-top: 0.85rem;
-                padding-bottom: 2.5rem;
+                padding-bottom: 3.3rem;
                 max-width: 1380px;
             }}
-            .pvs-header-card {{
-                background: {bg_card};
-                border: 1px solid {border_col};
-                border-radius: 8px;
-                padding: 14px 18px;
+            .pvs-hero {{
+                background: {pal["bg_card"]};
+                border: 1px solid {pal["border_col"]};
+                border-left: 5px solid {pal["accent"]};
+                border-radius: 12px;
+                padding: 16px 20px;
+                box-shadow: {pal["shadow"]};
                 margin-bottom: 10px;
             }}
-            .pvs-title {{
-                font-size: 1.45rem;
+            .pvs-badge {{
+                display: inline-block;
+                background: {pal["badge_bg"]};
+                color: {pal["accent"]};
+                font-size: 0.72rem;
                 font-weight: 700;
-                color: {txt_main};
-                margin: 0 0 3px 0;
-                line-height: 1.25;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+                padding: 3px 9px;
+                border-radius: 999px;
+                margin-bottom: 6px;
+            }}
+            .pvs-title {{
+                font-size: 1.50rem;
+                font-weight: 800;
+                color: {pal["txt_main"]};
+                margin: 0 0 4px 0;
+                line-height: 1.2;
+                letter-spacing: -0.01em;
             }}
             .pvs-subtitle {{
                 font-size: 0.90rem;
-                color: {txt_muted};
+                color: {pal["txt_muted"]};
                 margin: 0;
+                line-height: 1.45;
             }}
             .pvs-status-strip {{
-                font-size: 0.84rem;
-                color: {accent};
-                font-style: italic;
-                padding: 4px 2px 8px 2px;
+                background: {pal["bg_soft"]};
+                border: 1px solid {pal["border_col"]};
+                border-radius: 8px;
+                font-size: 0.82rem;
+                color: {pal["txt_muted"]};
+                padding: 7px 12px;
+                margin-bottom: 10px;
+                font-variant-numeric: tabular-nums;
+            }}
+            .pvs-status-strip strong {{
+                color: {pal["accent"]};
+            }}
+            .pvs-step-pill {{
+                background: {pal["bg_soft"]};
+                border: 1px solid {pal["border_col"]};
+                border-radius: 8px;
+                padding: 5px 8px;
+                text-align: center;
+                font-size: 0.75rem;
+                font-weight: 600;
+                color: {pal["txt_muted"]};
+            }}
+            .pvs-step-pill.done {{
+                border-color: #10B981;
+                color: #10B981;
+                background: rgba(16, 185, 129, 0.08);
             }}
             .pvs-pipe-card {{
-                background: {bg_soft};
-                border: 1px solid {border_col};
-                border-top: 3px solid {accent};
-                border-radius: 6px;
-                padding: 9px 10px;
-                min-height: 108px;
+                background: {pal["bg_soft"]};
+                border: 1px solid {pal["border_col"]};
+                border-top: 3px solid {pal["accent"]};
+                border-radius: 10px;
+                padding: 11px 10px;
+                min-height: 112px;
+                box-shadow: {pal["shadow"]};
+                margin-bottom: 6px;
+                transition: transform 0.15s ease, border-color 0.15s ease;
+            }}
+            .pvs-pipe-card:hover {{
+                transform: translateY(-2px);
+                border-color: {pal["accent"]};
             }}
             .pvs-pipe-title {{
                 font-size: 0.85rem;
                 font-weight: 700;
-                color: {accent};
+                color: {pal["accent"]};
                 text-align: center;
-                margin-bottom: 4px;
+                margin-bottom: 5px;
             }}
             .pvs-pipe-desc {{
-                font-size: 0.76rem;
-                color: {txt_muted};
+                font-size: 0.75rem;
+                color: {pal["txt_muted"]};
                 text-align: center;
-                line-height: 1.35;
+                line-height: 1.38;
             }}
             .pvs-kpi-card {{
-                background: {bg_card};
-                border: 1px solid {border_col};
-                border-radius: 6px;
-                padding: 8px 10px;
+                background: {pal["bg_card"]};
+                border: 1px solid {pal["border_col"]};
+                border-bottom: 3px solid {pal["accent"]};
+                border-radius: 10px;
+                padding: 10px 10px;
                 text-align: center;
+                box-shadow: {pal["shadow"]};
             }}
             .pvs-kpi-label {{
-                font-size: 0.75rem;
-                color: {txt_muted};
-                margin-bottom: 2px;
+                font-size: 0.72rem;
+                font-weight: 600;
+                color: {pal["txt_muted"]};
+                margin-bottom: 3px;
+                text-transform: uppercase;
+                letter-spacing: 0.02em;
             }}
             .pvs-kpi-val {{
-                font-size: 0.90rem;
+                font-size: 0.92rem;
+                font-weight: 800;
+                color: {pal["txt_main"]};
+                font-variant-numeric: tabular-nums;
+            }}
+            .pvs-pill-ok, .pvs-pill-warn, .pvs-pill-info {{
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                font-size: 0.76rem;
                 font-weight: 700;
-                color: {accent};
+                padding: 4px 10px;
+                border-radius: 999px;
+                margin-bottom: 8px;
+                letter-spacing: 0.02em;
+            }}
+            .pvs-pill-ok {{
+                color: #059669;
+                background: rgba(16, 185, 129, 0.12);
+                border: 1px solid rgba(16, 185, 129, 0.35);
+            }}
+            .pvs-pill-warn {{
+                color: #D97706;
+                background: rgba(245, 158, 11, 0.14);
+                border: 1px solid rgba(245, 158, 11, 0.38);
+            }}
+            .pvs-pill-info {{
+                color: {pal["accent"]};
+                background: {pal["badge_bg"]};
+                border: 1px solid {pal["border_col"]};
+            }}
+            .pvs-sheet-meta {{
+                background: {pal["bg_soft"]};
+                border: 1px solid {pal["border_col"]};
+                border-left: 3px solid {pal["accent"]};
+                border-radius: 8px;
+                padding: 8px 12px;
+                font-size: 0.80rem;
+                color: {pal["txt_muted"]};
+                margin-bottom: 10px;
+                font-variant-numeric: tabular-nums;
+            }}
+            .pvs-sheet-meta strong {{
+                color: {pal["txt_main"]};
             }}
             .pvs-statusbar {{
                 position: fixed;
                 left: 0;
                 right: 0;
                 bottom: 0;
-                background: {bg_card};
-                border-top: 1px solid {border_col};
-                color: {txt_muted};
-                font-size: 0.78rem;
-                padding: 5px 16px;
+                background: {pal["bg_card"]};
+                border-top: 1px solid {pal["border_col"]};
+                color: {pal["txt_muted"]};
+                font-size: 0.77rem;
+                padding: 6px 18px;
                 z-index: 999;
+                backdrop-filter: blur(8px);
+                font-variant-numeric: tabular-nums;
             }}
             div[data-testid="stVerticalBlockBorderWrapper"] {{
-                background-color: {bg_card};
-                border-color: {border_col};
-                border-radius: 8px;
+                background-color: {pal["bg_card"]};
+                border-color: {pal["border_col"]};
+                border-radius: 12px;
+                box-shadow: {pal["shadow"]};
             }}
-            div.stButton > button {{
-                border-radius: 5px;
-                font-size: 0.84rem;
+            div[data-testid="stMetricValue"] {{
+                font-variant-numeric: tabular-nums;
+            }}
+            div[data-testid="stDataFrame"] {{
+                border: 1px solid {pal["border_col"]};
+                border-radius: 10px;
+                overflow: hidden;
+                font-variant-numeric: tabular-nums;
+            }}
+            div[data-testid="stExpander"] {{
+                background: {pal["bg_soft"]};
+                border: 1px solid {pal["border_col"]};
+                border-radius: 10px;
+            }}
+            button[data-baseweb="tab"] {{
                 font-weight: 600;
-                padding: 0.32rem 0.75rem;
+                border-radius: 8px 8px 0 0;
+            }}
+            div.stButton > button,
+            div[data-testid="stFormSubmitButton"] > button,
+            div[data-testid="stDownloadButton"] > button {{
+                background: {pal["btn_bg"]};
+                color: {pal["btn_txt"]};
+                border: none;
+                border-radius: 8px;
+                font-size: 0.83rem;
+                font-weight: 600;
+                padding: 0.38rem 0.80rem;
+                box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+                transition: transform 0.12s ease, filter 0.15s ease;
+            }}
+            div.stButton > button:hover,
+            div[data-testid="stFormSubmitButton"] > button:hover,
+            div[data-testid="stDownloadButton"] > button:hover {{
+                filter: brightness(1.06);
+                transform: translateY(-1px);
+            }}
+            div[data-testid="stRadio"] > div[role="radiogroup"] {{
+                display: flex;
+                flex-wrap: wrap;
+                background: {pal["bg_card"]};
+                border: 1px solid {pal["border_col"]};
+                border-radius: 10px;
+                padding: 6px 10px;
+                box-shadow: {pal["shadow"]};
+                gap: 6px;
+            }}
+            div[data-testid="stRadio"] label {{
+                border-radius: 7px;
+                padding: 4px 10px !important;
+                font-weight: 600;
             }}
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+
+def _render_status_badge(kind: str, text: str):
+    css_cls = {"ok": "pvs-pill-ok", "warn": "pvs-pill-warn"}.get(kind, "pvs-pill-info")
+    icon = {"ok": "✓", "warn": "⚠"}.get(kind, "ℹ")
+    st.markdown(f'<div class="{css_cls}">{icon} {text}</div>', unsafe_allow_html=True)
+
+
+def _rows_to_csv_bytes(rows: list[dict]) -> bytes:
+    if not rows:
+        return b""
+    buf = io.StringIO()
+    fieldnames = list(rows[0].keys())
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, delimiter=";")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow(r)
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def _fig_to_bytes(fig: Figure, fmt: str = "png", facecolor: str | None = None, dpi: int = 160) -> bytes:
+    buf = io.BytesIO()
+    kwargs = {"format": fmt, "bbox_inches": "tight"}
+    if fmt.lower() == "png":
+        kwargs["dpi"] = dpi
+    if facecolor:
+        kwargs["facecolor"] = facecolor
+    fig.savefig(buf, **kwargs)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _construire_figure_architecture(proj: ProjetPV, pal: dict) -> Figure:
+    fig = Figure(figsize=(10.8, 3.7), dpi=160, facecolor=pal["plot_bg"])
+    ax = fig.add_subplot(111)
+    ax.set_facecolor(pal["plot_bg"])
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 38)
+    ax.axis("off")
+
+    type_inst = proj.type_installation or ""
+    avec_bat = ("Réseau" not in type_inst) or ("Hybride" in type_inst)
+    avec_reseau = ("Réseau" in type_inst) or ("Hybride" in type_inst)
+    avec_reg = bool(proj.regulateur.actif)
+
+    def _box(x0, y0, w, h, titre, sous, edge_col, title_col=None):
+        rect = FancyBboxPatch(
+            (x0, y0),
+            w,
+            h,
+            boxstyle="round,pad=0.55,rounding_size=1.3",
+            linewidth=1.8,
+            edgecolor=edge_col,
+            facecolor=pal["bg_soft"],
+        )
+        ax.add_patch(rect)
+        ax.text(
+            x0 + w / 2.0,
+            y0 + h * 0.64,
+            titre,
+            ha="center",
+            va="center",
+            fontsize=8.6,
+            fontweight="bold",
+            color=title_col or pal["txt_main"],
+        )
+        ax.text(
+            x0 + w / 2.0,
+            y0 + h * 0.28,
+            sous,
+            ha="center",
+            va="center",
+            fontsize=7.3,
+            color=pal["txt_muted"],
+        )
+
+    ax.text(
+        2,
+        35.2,
+        f"Schéma d'Architecture Système — {proj.nom_projet} ({type_inst})",
+        fontsize=10.5,
+        fontweight="bold",
+        color=pal["txt_main"],
+    )
+    ax.text(
+        2,
+        32.3,
+        f"Site : {proj.meteo.ville} ({proj.meteo.pays})  |  PR : {proj.pr_estime}",
+        fontsize=8.0,
+        color=pal["txt_muted"],
+    )
+
+    _box(
+        3,
+        18.0,
+        21.0,
+        10.0,
+        f"Champ PV ({proj.panneau.puissance_totale_kwc:.2f} kWc)",
+        f"{proj.panneau.quantite} mod. ({proj.panneau.nb_serie}S×{proj.panneau.nb_parallele}P)",
+        pal["accent_2"],
+        pal["accent_2"],
+    )
+
+    if avec_reg:
+        _box(
+            30.0,
+            18.0,
+            20.0,
+            10.0,
+            f"Régulateur ({proj.regulateur.type_regulation})",
+            f"{proj.regulateur.quantite} × {proj.regulateur.courant_max_a:.0f}A",
+            pal["accent_2"],
+            pal["accent_2"],
+        )
+        ax.annotate(
+            "",
+            xy=(29.5, 23.0),
+            xytext=(24.5, 23.0),
+            arrowprops=dict(arrowstyle="->", color=pal["accent_2"], lw=1.8),
+        )
+        ax.annotate(
+            "",
+            xy=(55.5, 23.0),
+            xytext=(50.5, 23.0),
+            arrowprops=dict(arrowstyle="->", color=pal["accent_2"], lw=1.8),
+        )
+    else:
+        ax.annotate(
+            "",
+            xy=(55.5, 23.0),
+            xytext=(24.5, 23.0),
+            arrowprops=dict(arrowstyle="->", color=pal["accent_2"], lw=1.8),
+        )
+        ax.text(40.0, 24.8, "Bus DC / MPPT", ha="center", va="bottom", fontsize=7.2, color=pal["txt_muted"])
+
+    _box(
+        56.0,
+        18.0,
+        20.0,
+        10.0,
+        f"Onduleur ({proj.onduleur.type_onduleur})",
+        f"{proj.onduleur.quantite} × {proj.onduleur.puissance_nominale_w:.0f} W",
+        pal["accent"],
+        pal["accent"],
+    )
+
+    _box(
+        81.0,
+        18.0,
+        17.0,
+        10.0,
+        f"Charges ({proj.consommation_journaliere_kwh:.2f} kWh/j)",
+        f"Max {proj.puissance_appelee_max_w:.0f} W",
+        pal["accent"],
+        pal["txt_main"],
+    )
+    ax.annotate(
+        "",
+        xy=(80.5, 23.0),
+        xytext=(76.5, 23.0),
+        arrowprops=dict(arrowstyle="->", color=pal["accent"], lw=1.8),
+    )
+
+    if avec_bat:
+        _box(
+            55.0,
+            2.5,
+            22.0,
+            9.5,
+            f"Batteries ({proj.batterie.capacite_totale_kwh:.1f} kWh)",
+            f"{proj.batterie.quantite} × {proj.batterie.tension_nominale_v:.0f}V/{proj.batterie.capacite_ah:.0f}Ah",
+            "#10B981",
+            "#10B981",
+        )
+        ax.annotate(
+            "",
+            xy=(66.0, 12.5),
+            xytext=(66.0, 17.5),
+            arrowprops=dict(arrowstyle="<->", color="#10B981", lw=1.7),
+        )
+
+    if avec_reseau:
+        _box(
+            81.0,
+            2.5,
+            17.0,
+            9.5,
+            "Réseau AC",
+            f"Tarif {proj.tarif_kwh} {proj.devise}/kWh",
+            pal["accent"],
+            pal["accent"],
+        )
+        ax.annotate(
+            "",
+            xy=(89.5, 12.5),
+            xytext=(89.5, 17.5),
+            arrowprops=dict(arrowstyle="<->", color=pal["accent"], lw=1.7, ls="--"),
+        )
+
+    fig.tight_layout(pad=0.3)
+    return fig
+
+
+def _construire_figure_vue(proj: ProjetPV, pal: dict, vue: str) -> Figure:
+    prod = proj.resultats.get("production", {}) if proj.resultats else {}
+    eco = proj.resultats.get("economie", {}) if proj.resultats else {}
+    dev = proj.devise
+    mois = prod.get("mois", MOIS_NOMS)
+    x = list(range(len(mois)))
+
+    fig = Figure(figsize=(11.4, 3.9), dpi=130, facecolor=pal["plot_bg"])
+    ax1 = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+    for ax in (ax1, ax2):
+        ax.set_facecolor(pal["plot_bg"])
+        ax.tick_params(colors=pal["txt_main"])
+        ax.xaxis.label.set_color(pal["txt_main"])
+        ax.yaxis.label.set_color(pal["txt_main"])
+        ax.title.set_color(pal["txt_main"])
+        for spine in ax.spines.values():
+            spine.set_color(pal["grid_col"])
+    fig.subplots_adjust(wspace=0.35, bottom=0.18, top=0.86, left=0.07, right=0.94)
+
+    if vue == "Irradiation, Température & PR":
+        ghi_j = prod.get("ghi_journalier_kwh_m2", [g / 30.4 for g in prod.get("ghi_mensuelle_kwh_m2", [150] * 12)])
+        poa_j = prod.get("poa_journalier_kwh_m2", [q / 30.4 for q in prod.get("poa_mensuelle_kwh_m2", [160] * 12)])
+        ax1.plot(x, ghi_j, marker="o", markersize=3.5, color="#0284C7", linewidth=2.2, label="GHI (kWh/m²/j)")
+        ax1.plot(x, poa_j, marker="s", markersize=3.5, color="#F59E0B", linewidth=2.2, label="POA Incliné (kWh/m²/j)")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(mois, fontsize=8)
+        ax1.set_ylabel("Irradiation (kWh/m²/j)", fontsize=9)
+        ax1.set_title(f"Irradiation Solaire Journalière — {proj.meteo.ville}", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=8)
+        ax1.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        t_amb = prod.get("temp_ambiante_c", [27.0] * 12)
+        t_cell = prod.get("temp_cellule_c", [38.0] * 12)
+        pr_m = prod.get("pr_mensuel_pct", [80.0] * 12)
+        ax2.plot(x, t_amb, marker="o", markersize=3.5, color="#0EA5E9", linewidth=1.8, label="T° Ambiante (°C)")
+        ax2.plot(x, t_cell, marker="^", markersize=4, color="#EF4444", linewidth=1.8, label="T° Cellule (°C)")
+        ax2_pr = ax2.twinx()
+        ax2_pr.plot(x, pr_m, linestyle="--", marker="d", markersize=3.5, color="#10B981", linewidth=1.8, label="PR (%)")
+        ax2_pr.tick_params(colors="#10B981")
+        ax2_pr.yaxis.label.set_color("#10B981")
+        ax2.set_xticks(x)
+        ax2.set_xticklabels(mois, fontsize=8)
+        ax2.set_ylabel("Température (°C)", fontsize=9)
+        ax2_pr.set_ylabel("Performance Ratio (%)", fontsize=9)
+        ax2.set_title("Températures & Performance Ratio", fontsize=10, fontweight="bold")
+        l1, lb1 = ax2.get_legend_handles_labels()
+        l2, lb2 = ax2_pr.get_legend_handles_labels()
+        ax2.legend(l1 + l2, lb1 + lb2, fontsize=7.5, loc="best")
+        ax2.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    elif vue == "Scénarios kWc & Inclinaisons":
+        for sc in prod.get("comparaison_scenarios", []):
+            ax1.plot(x, sc["prod_mensuelle_kwh"], marker="o", markersize=3, linewidth=1.8, label=sc["scenario"])
+        ax1.plot(x, prod.get("conso_mensuelle_kwh", [0] * 12), linestyle="--", marker="s", markersize=3, color="#EF4444", linewidth=1.8, label="Consommation (kWh)")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(mois, fontsize=8)
+        ax1.set_ylabel("Énergie (kWh)", fontsize=9)
+        ax1.set_title("Comparaison Scénarios PV (Mensuel)", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=7.5)
+        ax1.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        for inc in prod.get("comparaison_inclinaisons", []):
+            ax2.plot(x, inc["prod_mensuelle_kwh"], marker="^", markersize=4, linewidth=1.8, label=inc["label"])
+        ax2.set_xticks(x)
+        ax2.set_xticklabels(mois, fontsize=8)
+        ax2.set_ylabel("Production PV (kWh)", fontsize=9)
+        ax2.set_title("Impact de l'Inclinaison des Modules", fontsize=10, fontweight="bold")
+        ax2.legend(fontsize=8)
+        ax2.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    elif vue == "Profil 24h (PV, Conso & Batterie)":
+        heures = prod.get("heures_24h", list(range(24)))
+        ax1.plot(heures, prod.get("courbe_pv_24h", [0] * 24), color="#3B82F6", linewidth=2.2, label="Production PV (kW)")
+        ax1.plot(heures, prod.get("courbe_conso_24h", [0] * 24), color="#F59E0B", linewidth=2.2, label="Consommation (kW)")
+        ax1.set_xlabel("Heure de la journée (h)", fontsize=9)
+        ax1.set_ylabel("Puissance (kW)", fontsize=9)
+        ax1.set_title("Profil Journalier Moyen : PV vs Consommation", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=8)
+        ax1.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        soc_24h = prod.get("courbe_batterie_24h", [75.0] * 24)
+        ax2.plot(heures, soc_24h, marker="o", markersize=3, color="#10B981", linewidth=2.2, label="État de charge Batterie SoC (%)")
+        ax2.fill_between(heures, soc_24h, 20, color="#10B981", alpha=0.16)
+        ax2.axhline(20, color="#EF4444", linestyle="--", linewidth=1.2, label="Seuil min SoC (20%)")
+        ax2.set_xlabel("Heure de la journée (h)", fontsize=9)
+        ax2.set_ylabel("SoC (%)", fontsize=9)
+        ax2.set_ylim(0, 105)
+        ax2.set_title("Dynamique Journalière Batterie (SoC)", fontsize=10, fontweight="bold")
+        ax2.legend(fontsize=8)
+        ax2.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    elif vue == "Surplus, Déficit & Répartition CAPEX":
+        surplus_m = prod.get("surplus_mensuel_kwh", [0.0] * 12)
+        deficit_m = prod.get("deficit_mensuel_kwh", [0.0] * 12)
+        ax1.bar([i - 0.18 for i in x], surplus_m, width=0.36, color="#10B981", label="Surplus PV (kWh)")
+        ax1.bar([i + 0.18 for i in x], deficit_m, width=0.36, color="#EF4444", label="Déficit / Appoint (kWh)")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(mois, fontsize=8)
+        ax1.set_ylabel("Énergie (kWh)", fontsize=9)
+        ax1.set_title("Bilan Mensuel Surplus vs Déficit", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=8)
+        ax1.grid(axis="y", linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        postes = ["Panneaux", "Onduleur", "Batteries", "BOS / Inst."]
+        montants = [
+            eco.get("cout_pv", 0.0),
+            eco.get("cout_onduleur", 0.0),
+            eco.get("cout_batteries", 0.0),
+            eco.get("cout_annexes", eco.get("cout_divers", 0.0)),
+        ]
+        couleurs = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B"]
+        x_capex = list(range(len(postes)))
+        bars = ax2.bar(x_capex, montants, color=couleurs, width=0.48)
+        ax2.set_xticks(x_capex)
+        ax2.set_xticklabels(postes, fontsize=8.5)
+        max_m = max(montants) if montants else 0.0
+        if max_m > 0:
+            ax2.set_ylim(0, max_m * 1.18)
+            for bar, val in zip(bars, montants):
+                ax2.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    val + max_m * 0.025,
+                    f"{val:,.0f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.5,
+                    fontweight="bold",
+                    color=pal["txt_main"],
+                )
+        ax2.set_ylabel(f"Coût ({dev})", fontsize=9)
+        ax2.set_title("Répartition de l'Investissement (CAPEX)", fontsize=10, fontweight="bold")
+        ax2.grid(axis="y", linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    elif vue == "Coûts Cumulés & Comparatif":
+        c_sans = eco.get("cout_sans_pv_cumule") or eco.get("economies_cumulees") or [0.0] * 26
+        c_avec = eco.get("cout_avec_pv_cumule") or [0.0] * len(c_sans)
+        annees_sans = list(range(len(c_sans)))
+        annees_avec = list(range(len(c_avec)))
+
+        if len(c_sans) > 0:
+            ax1.plot(annees_sans, c_sans, color="#EF4444", linewidth=2, linestyle="--", label="Coût cumulé Sans PV")
+        if len(c_avec) > 0:
+            ax1.plot(annees_avec, c_avec, color="#3B82F6", linewidth=2.2, label="Coût cumulé Avec PV (CAPEX+OPEX)")
+        ax1.set_xlabel("Années", fontsize=9)
+        ax1.set_ylabel(f"Coût cumulé ({dev})", fontsize=9)
+        ax1.set_title("Comparatif Facture Énergie : Sans PV vs Avec PV", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=8)
+        ax1.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        comp_fin = eco.get("comparaison_financiere", {})
+        for cle, lib, col in [("bas", "PV -25%", "#94A3B8"), ("base", "PV Projet", "#10B981"), ("haut", "PV +25%", "#3B82F6")]:
+            if cle in comp_fin and comp_fin[cle].get("flux_cumules"):
+                fc = comp_fin[cle]["flux_cumules"]
+                ax2.plot(range(len(fc)), fc, linewidth=2, color=col, label=lib)
+        ax2.axhline(0, color=pal["txt_muted"], linewidth=1, linestyle=":")
+        ax2.set_xlabel("Années", fontsize=9)
+        ax2.set_ylabel(f"Cash-flow cumulé ({dev})", fontsize=9)
+        ax2.set_title("Cash-Flow Cumulé : Comparaison 3 Tailles PV", fontsize=10, fontweight="bold")
+        ax2.legend(fontsize=8)
+        ax2.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    else:
+        ax1.bar([i - 0.18 for i in x], prod.get("prod_mensuelle_kwh", [0] * 12), width=0.36, label="Production PV (kWh)", color="#2563EB")
+        ax1.bar([i + 0.18 for i in x], prod.get("conso_mensuelle_kwh", [0] * 12), width=0.36, label="Consommation (kWh)", color="#F59E0B")
+        ax1.plot(x, prod.get("autocons_mensuelle_kwh", [0] * 12), color="#10B981", marker="o", markersize=3, linewidth=2, label="Autoconsommation (kWh)")
+        ax1.set_xticks(x)
+        ax1.set_xticklabels(mois, fontsize=8)
+        ax1.set_ylabel("Énergie (kWh)", fontsize=9)
+        ax1.set_title(f"Bilan Énergétique Mensuel — {proj.meteo.ville}", fontsize=10, fontweight="bold")
+        ax1.legend(fontsize=7.5)
+        ax1.grid(axis="y", linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+        flux = eco.get("flux_cumules") or [0.0] * 26
+        annees = list(range(len(flux)))
+        c_ref = eco.get("cout_sans_pv_cumule") or [0.0] * len(annees)
+        if len(c_ref) != len(annees):
+            c_ref = [0.0] * len(annees)
+        ax2.axhline(0, color=pal["txt_muted"], linewidth=1, linestyle="--")
+        ax2.plot(annees, flux, marker="o", markersize=3, color="#10B981", linewidth=2.2, label="Cash-flow cumulé")
+        ax2.plot(annees, c_ref, linestyle=":", color="#EF4444", linewidth=1.6, label="Économies cumulées vs réseau")
+        ax2.fill_between(annees, flux, 0, where=[f >= 0 for f in flux], color="#10B981", alpha=0.15)
+        ax2.fill_between(annees, flux, 0, where=[f < 0 for f in flux], color="#EF4444", alpha=0.15)
+        ax2.set_xlabel("Années d'exploitation", fontsize=9)
+        ax2.set_ylabel(f"Montant ({dev})", fontsize=9)
+        ax2.set_title("Rentabilité & Comparaison Réseau (25 ans)", fontsize=10, fontweight="bold")
+        ax2.legend(fontsize=7.5)
+        ax2.grid(True, linestyle="--", alpha=0.45, color=pal["grid_col"])
+
+    return fig
+
+
+def _toutes_courbes_zip_bytes(proj: ProjetPV, pal: dict, vues: list[str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for idx_v, nom_v in enumerate(vues, start=1):
+            fig_v = _construire_figure_vue(proj, pal, nom_v)
+            slug = nom_v.lower().replace(" ", "_").replace("&", "et").replace(",", "")
+            zf.writestr(
+                f"courbes/{idx_v:02d}_{slug}.png",
+                _fig_to_bytes(fig_v, fmt="png", facecolor=pal["plot_bg"], dpi=180),
+            )
+            zf.writestr(
+                f"courbes/{idx_v:02d}_{slug}.svg",
+                _fig_to_bytes(fig_v, fmt="svg", facecolor=pal["plot_bg"]),
+            )
+        fig_arch = _construire_figure_architecture(proj, pal)
+        zf.writestr(
+            "architecture/schema_architecture.png",
+            _fig_to_bytes(fig_arch, fmt="png", facecolor=pal["plot_bg"], dpi=180),
+        )
+        zf.writestr(
+            "architecture/schema_architecture.svg",
+            _fig_to_bytes(fig_arch, fmt="svg", facecolor=pal["plot_bg"]),
+        )
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _projet_complet_zip_bytes(proj: ProjetPV, pal: dict, vues: list[str], pdf_path: str | None = None) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("projet.json", _projet_vers_json_bytes(proj))
+        zf.writestr("resume_technique_economique.txt", _generer_resume_projet(proj).encode("utf-8"))
+
+        if getattr(proj, "equipements", None):
+            rows_eq = []
+            for idx, eq in enumerate(proj.equipements, start=1):
+                p_tot = float(eq["puissance_w"]) * int(eq["quantite"])
+                e_jour = p_tot * float(eq["heures_jour"])
+                rows_eq.append(
+                    {
+                        "Ligne": idx,
+                        "Équipement": eq["nom"],
+                        "Puissance Unitaire (W)": round(float(eq["puissance_w"]), 0),
+                        "Qté": int(eq["quantite"]),
+                        "Heures/j": round(float(eq["heures_jour"]), 1),
+                        "Coeff. Dém.": round(float(eq.get("facteur_demarrage", 1.0)), 1),
+                        "Puissance Totale (W)": round(p_tot, 0),
+                        "Énergie (Wh/j)": round(e_jour, 0),
+                    }
+                )
+            zf.writestr("tableaux/consommation.csv", _rows_to_csv_bytes(rows_eq))
+
+        cables_res = proj.resultats.get("cables") if proj.resultats else None
+        rows_cables = _formater_tableau_cables(cables_res)
+        if rows_cables:
+            zf.writestr("tableaux/cables_chutes_tension.csv", _rows_to_csv_bytes(rows_cables))
+
+        prod = proj.resultats.get("production", {}) if proj.resultats else {}
+        eco = proj.resultats.get("economie", {}) if proj.resultats else {}
+        scenarios = prod.get("comparaison_scenarios", [])
+        comp_fin = eco.get("comparaison_financiere", {})
+        cles_fin = ["bas", "base", "haut"]
+        comp_rows = []
+        for idx_s, sc in enumerate(scenarios):
+            cle = cles_fin[idx_s] if idx_s < len(cles_fin) else "base"
+            finfo = comp_fin.get(cle, {})
+            comp_rows.append(
+                {
+                    "Scénario": sc["scenario"],
+                    "Puissance (kWc)": f"{sc['kwc']:.2f}",
+                    "Prod. (kWh/an)": f"{sc['prod_kwh_an']:,.0f}",
+                    "Couverture (%)": f"{sc['couverture_pct']:.1f} %",
+                    "Surplus (kWh/an)": f"{sc['surplus_kwh_an']:,.0f}",
+                    "CAPEX": f"{finfo.get('capex', eco.get('capex_total', 0)):,.0f} {proj.devise}",
+                    "ROI (ans)": f"{finfo.get('roi', eco.get('roi_annees', '—'))}",
+                    "VAN 25 ans": f"{finfo.get('van', eco.get('van_25_ans', 0)):,.0f} {proj.devise}",
+                }
+            )
+        if comp_rows:
+            zf.writestr("tableaux/scenarios.csv", _rows_to_csv_bytes(comp_rows))
+
+        for idx_v, nom_v in enumerate(vues, start=1):
+            fig_v = _construire_figure_vue(proj, pal, nom_v)
+            slug = nom_v.lower().replace(" ", "_").replace("&", "et").replace(",", "")
+            zf.writestr(
+                f"courbes/{idx_v:02d}_{slug}.png",
+                _fig_to_bytes(fig_v, fmt="png", facecolor=pal["plot_bg"], dpi=180),
+            )
+            zf.writestr(
+                f"courbes/{idx_v:02d}_{slug}.svg",
+                _fig_to_bytes(fig_v, fmt="svg", facecolor=pal["plot_bg"]),
+            )
+
+        fig_arch = _construire_figure_architecture(proj, pal)
+        zf.writestr(
+            "architecture/schema_architecture.png",
+            _fig_to_bytes(fig_arch, fmt="png", facecolor=pal["plot_bg"], dpi=180),
+        )
+        zf.writestr(
+            "architecture/schema_architecture.svg",
+            _fig_to_bytes(fig_arch, fmt="svg", facecolor=pal["plot_bg"]),
+        )
+
+        if pdf_path and os.path.exists(pdf_path):
+            with open(pdf_path, "rb") as f_pdf:
+                zf.writestr(os.path.basename(pdf_path), f_pdf.read())
+
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _formater_tableau_cables(res_cables) -> list[dict]:
+    if not isinstance(res_cables, dict):
+        return []
+    raw_items = res_cables.get("liaisons") or res_cables.get("cables") or res_cables.get("resultats")
+    if isinstance(raw_items, list) and raw_items:
+        formatted = []
+        for idx, item in enumerate(raw_items, start=1):
+            if isinstance(item, dict):
+                formatted.append(
+                    {
+                        "#": item.get("id", item.get("ligne", idx)),
+                        "Liaison": item.get("liaison") or item.get("nom") or item.get("circuit") or f"Liaison {idx}",
+                        "Type": item.get("type") or item.get("courant_type") or "DC/AC",
+                        "Longueur (m)": item.get("longueur_m", item.get("longueur", "—")),
+                        "Courant (A)": item.get("courant_a", item.get("courant", "—")),
+                        "Section (mm²)": item.get("section_mm2", item.get("section", "—")),
+                        "Chute dU (V)": item.get("chute_tension_v", item.get("du_v", "—")),
+                        "Chute dU (%)": item.get("chute_tension_pct", item.get("du_pct", "—")),
+                        "Statut": item.get("statut") or item.get("conformite") or "OK",
+                    }
+                )
+        if formatted:
+            return formatted
+
+    lignes_synthese = []
+    for cle, val in res_cables.items():
+        if isinstance(val, (str, int, float)):
+            lignes_synthese.append({"Paramètre": str(cle), "Valeur": val})
+        elif isinstance(val, dict):
+            for sub_k, sub_v in val.items():
+                if not isinstance(sub_v, (list, dict)):
+                    lignes_synthese.append({"Paramètre": f"{cle} — {sub_k}", "Valeur": sub_v})
+    return lignes_synthese
+
+
+def _generer_resume_projet(proj: ProjetPV) -> str:
+    prod = proj.resultats.get("production", {}) if proj.resultats else {}
+    eco = proj.resultats.get("economie", {}) if proj.resultats else {}
+    dev = proj.devise
+    horodatage = datetime.now().strftime("%Y-%m-%d %H:%M")
+    return (
+        f"=== SYNTHÈSE PROJET — {proj.nom_projet} ===\n"
+        f"Édition : {horodatage} | Client : {proj.client}\n"
+        f"Architecture : {proj.type_installation}\n"
+        f"Site : {proj.meteo.ville} ({proj.meteo.pays}) | Lat {proj.meteo.latitude}, Lon {proj.meteo.longitude}\n"
+        f"Consommation journalière : {proj.consommation_journaliere_kwh:.2f} kWh/j\n"
+        f"Champ PV : {proj.panneau.puissance_totale_kwc:.2f} kWc ({proj.panneau.quantite} modules {proj.panneau.marque} {proj.panneau.modele})\n"
+        f"Onduleur : {proj.onduleur.marque} {proj.onduleur.modele} ({proj.onduleur.puissance_nominale_w:.0f} W × {proj.onduleur.quantite})\n"
+        f"Batterie : {proj.batterie.quantite} × {proj.batterie.modele} ({proj.batterie.capacite_totale_kwh:.2f} kWh brut)\n"
+        f"Production annuelle : {prod.get('prod_annuelle_kwh', 0):,.0f} kWh/an\n"
+        f"Taux couverture : {prod.get('taux_couverture_pct', 0)}% | Autoconsommation : {prod.get('taux_autoconsommation_pct', 0)}%\n"
+        f"CAPEX : {eco.get('capex_total', 0):,.0f} {dev} | ROI : {eco.get('roi_annees', '—')} ans | "
+        f"VAN 25 ans : {eco.get('van_25_ans', 0):,.0f} {dev} | LCOE : {eco.get('lcoe', 0):.3f} {dev}/kWh\n"
+        f"CO2 évité : {eco.get('co2_evite_tonnes_an', 0)} t/an ({eco.get('co2_evite_25_ans', 0)} t/25 ans)\n"
+    )
+
+
+def _identifiant_contact_valide(val: str) -> bool:
+    v = val.strip()
+    email_ok = bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v))
+    digits = re.sub(r"[\s\-\.\(\)]", "", v)
+    phone_ok = bool(re.match(r"^\+?\d{8,15}$", digits))
+    return email_ok or phone_ok
 
 
 ONGLETS = [
@@ -185,6 +1074,7 @@ ONGLETS = [
     "Onduleur",
     "Régulateur",
     "Batterie",
+    "Câblage DC/AC",
     "Résultats & PDF",
 ]
 
@@ -194,6 +1084,7 @@ def _init_state():
         st.session_state.etat_session = charger_etat_session()
     if "projet" not in st.session_state:
         proj = ProjetPV()
+        _appliquer_equipements_par_defaut(proj)
         user = st.session_state.etat_session.get("utilisateur_connecte")
         if user and proj.client == "Client Standard":
             proj.client = user.get("nom_complet") or user.get("identifiant") or proj.client
@@ -207,14 +1098,15 @@ def _init_state():
     if "toast_msg" not in st.session_state:
         st.session_state.toast_msg = None
     if "vue_resultats" not in st.session_state:
-        st.session_state.vue_resultats = "Production, Conso & Cash-Flow"
+        st.session_state.vue_resultats = VUES_RESULTATS[0]
 
 
 _init_state()
 etat_session = st.session_state.etat_session
 projet: ProjetPV = st.session_state.projet
 prefs = etat_session.get("preferences", {})
-_injecter_css(prefs.get("theme", "Bleu Acier"))
+pal = _palette(prefs.get("theme", "Bleu Acier"))
+_injecter_css(pal)
 
 
 def _aller_onglet(nom_onglet: str):
@@ -234,20 +1126,33 @@ def _exiger_connexion(motif: str = "ouvrir un projet enregistré.") -> bool:
     return False
 
 
+def _reinitialiser_projet(charger_defauts_conso: bool = True):
+    nouveau = ProjetPV()
+    if charger_defauts_conso:
+        _appliquer_equipements_par_defaut(nouveau)
+    u = etat_session.get("utilisateur_connecte")
+    if u and nouveau.client == "Client Standard":
+        nouveau.client = u.get("nom_complet") or u.get("identifiant") or nouveau.client
+    st.session_state.projet = nouveau
+    st.session_state.toast_msg = ("success", "Projet réinitialisé.")
+    _aller_onglet("Projet & Météo")
+
+
 def _executer_simulation():
-    res_prod = simuler_production_annuelle(projet)
-    res_eco = analyser_rentabilite(projet, res_prod["prod_annuelle_kwh"])
-    res_cables = calculer_cables_et_chutes_tension(projet)
-    projet.resultats = {
-        "production": res_prod,
-        "economie": res_eco,
-        "cables": res_cables,
-    }
-    if prefs.get("auto_sauvegarde"):
-        try:
-            sauvegarder_projet(projet)
-        except Exception:
-            pass
+    with st.spinner("Simulation énergétique, financière et câblage en cours..."):
+        res_prod = simuler_production_annuelle(projet)
+        res_eco = analyser_rentabilite(projet, res_prod["prod_annuelle_kwh"])
+        res_cables = calculer_cables_et_chutes_tension(projet)
+        projet.resultats = {
+            "production": res_prod,
+            "economie": res_eco,
+            "cables": res_cables,
+        }
+        if prefs.get("auto_sauvegarde"):
+            try:
+                sauvegarder_projet(projet)
+            except Exception:
+                pass
     _aller_onglet("Résultats & PDF")
 
 
@@ -262,6 +1167,69 @@ def _charger_fichier_projet(filepath: str):
         st.session_state.toast_msg = ("error", f"Impossible d'ouvrir le projet : {exc}")
 
 
+def _projet_vers_json_bytes(proj: ProjetPV) -> bytes:
+    if hasattr(proj, "to_dict") and callable(proj.to_dict):
+        payload = proj.to_dict()
+    else:
+        payload = {
+            "nom_projet": proj.nom_projet,
+            "client": proj.client,
+            "type_installation": proj.type_installation,
+            "devise": proj.devise,
+            "tarif_kwh": proj.tarif_kwh,
+            "pr_estime": proj.pr_estime,
+            "cout_installation_divers": proj.cout_installation_divers,
+            "equipements": proj.equipements,
+            "resultats": proj.resultats,
+        }
+    return json.dumps(payload, indent=2, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def _generer_pdf_complet(proj: ProjetPV, pal_courante: dict, fig_courante: Figure, fig_arch_courante: Figure) -> str:
+    if not proj.resultats:
+        _executer_simulation()
+
+    tmp_files: list[str] = []
+    try:
+        tmp_chart = os.path.join(tempfile.gettempdir(), f"pvsizer_chart_{uuid.uuid4().hex[:8]}.png")
+        fig_courante.savefig(tmp_chart, dpi=160, facecolor=pal_courante["plot_bg"], bbox_inches="tight")
+        tmp_files.append(tmp_chart)
+
+        tmp_arch = os.path.join(tempfile.gettempdir(), f"pvsizer_arch_{uuid.uuid4().hex[:8]}.png")
+        fig_arch_courante.savefig(tmp_arch, dpi=160, facecolor=pal_courante["plot_bg"], bbox_inches="tight")
+        tmp_files.append(tmp_arch)
+
+        charts_all: dict[str, str] = {}
+        for idx_v, nom_v in enumerate(VUES_RESULTATS, start=1):
+            f_v = _construire_figure_vue(proj, pal_courante, nom_v)
+            slug = nom_v.lower().replace(" ", "_").replace("&", "et").replace(",", "")
+            p_v = os.path.join(tempfile.gettempdir(), f"pvsizer_v{idx_v}_{slug[:18]}_{uuid.uuid4().hex[:6]}.png")
+            f_v.savefig(p_v, dpi=160, facecolor=pal_courante["plot_bg"], bbox_inches="tight")
+            tmp_files.append(p_v)
+            charts_all[nom_v] = p_v
+
+        try:
+            pdf_file = generer_rapport_pdf(
+                proj,
+                chart_path=tmp_chart,
+                arch_path=tmp_arch,
+                charts_paths=charts_all,
+            )
+        except TypeError:
+            try:
+                pdf_file = generer_rapport_pdf(proj, chart_path=tmp_chart, arch_path=tmp_arch)
+            except TypeError:
+                pdf_file = generer_rapport_pdf(proj, chart_path=tmp_chart)
+        return pdf_file
+    finally:
+        for chemin_tmp in tmp_files:
+            if os.path.exists(chemin_tmp):
+                try:
+                    os.remove(chemin_tmp)
+                except OSError:
+                    pass
+
+
 # ----------------------------------------------------------------------
 # Barre de menus & Topbar (Fichier / Simulation / Compte / Aide)
 # ----------------------------------------------------------------------
@@ -272,17 +1240,36 @@ with col_menu:
     with m1:
         with st.popover("Fichier", use_container_width=True):
             if st.button("Nouveau Projet", key="m_new", use_container_width=True):
-                nouveau = ProjetPV()
-                u = etat_session.get("utilisateur_connecte")
-                if u and nouveau.client == "Client Standard":
-                    nouveau.client = u.get("nom_complet") or u.get("identifiant") or nouveau.client
-                st.session_state.projet = nouveau
-                _aller_onglet("Projet & Météo")
+                _reinitialiser_projet(charger_defauts_conso=True)
+                st.rerun()
+            if st.button("Réinitialiser", key="m_reset", use_container_width=True):
+                _reinitialiser_projet(charger_defauts_conso=True)
                 st.rerun()
             if st.button("Sauvegarder (.json)", key="m_save", use_container_width=True):
                 chemin = sauvegarder_projet(projet)
                 st.session_state.toast_msg = ("success", f"Projet enregistré : {chemin}")
                 st.rerun()
+            st.download_button(
+                "Télécharger (.json)",
+                data=_projet_vers_json_bytes(projet),
+                file_name=f"{projet.nom_projet.replace(' ', '_')}.json",
+                mime="application/json",
+                key="m_dl_json",
+                use_container_width=True,
+            )
+            st.download_button(
+                "Enregistrer Tout (.zip)",
+                data=_projet_complet_zip_bytes(
+                    projet,
+                    pal,
+                    VUES_RESULTATS,
+                    pdf_path=st.session_state.get("dernier_pdf_path"),
+                ),
+                file_name=f"{projet.nom_projet.replace(' ', '_')}_projet_complet.zip",
+                mime="application/zip",
+                key="m_dl_zip_all",
+                use_container_width=True,
+            )
             if st.button("Paramètres", key="m_param", use_container_width=True):
                 st.session_state.modal_actif = "parametres"
                 st.rerun()
@@ -346,7 +1333,7 @@ with col_b3:
 if st.session_state.modal_actif == "connexion":
     with st.container(border=True):
         st.markdown("### Authentification & Profil Utilisateur")
-        st.caption("Identification requise pour ouvrir ou charger un projet enregistré.")
+        st.caption("Email ou numéro de téléphone requis, ainsi que tous les champs obligatoires (*).")
         if st.session_state.auth_msg:
             niveau, texte = st.session_state.auth_msg
             getattr(st, niveau)(texte)
@@ -362,14 +1349,30 @@ if st.session_state.modal_actif == "connexion":
         with st.form("form_connexion_pvsizer"):
             c_id, c_mdp = st.columns(2)
             with c_id:
-                identifiant = st.text_input("Identifiant", value="ingenieur")
+                identifiant = st.text_input(
+                    "Email ou numéro de téléphone *",
+                    value="",
+                    placeholder="Ex. nom@domaine.com ou +224620000000",
+                )
             with c_mdp:
-                mot_de_passe = st.text_input("Mot de passe", type="password", value="pvsizer123")
+                mot_de_passe = st.text_input(
+                    "Mot de passe *",
+                    type="password",
+                    value="",
+                )
             c_nom, c_org = st.columns(2)
             with c_nom:
-                nom_complet = st.text_input("Nom complet (optionnel)", placeholder="Ex. Moussa")
+                nom_complet = st.text_input(
+                    "Nom complet *",
+                    value="",
+                    placeholder="Ex. Moussa",
+                )
             with c_org:
-                organisation = st.text_input("Organisation (optionnel)", placeholder="Ex. IST-Mamou / Bureau PV")
+                organisation = st.text_input(
+                    "Organisation *",
+                    value="",
+                    placeholder="Ex. IST-Mamou / Bureau PV",
+                )
 
             b_sub, b_can = st.columns([1.4, 5])
             with b_sub:
@@ -378,24 +1381,37 @@ if st.session_state.modal_actif == "connexion":
                 fermer_conn = st.form_submit_button("Fermer")
 
             if valider_conn:
-                ok, msg = connecter_utilisateur(
-                    etat_session,
-                    identifiant=identifiant,
-                    mot_de_passe=mot_de_passe,
-                    nom_complet=nom_complet,
-                    organisation=organisation,
-                )
-                if ok:
-                    u = etat_session.get("utilisateur_connecte") or {}
-                    if projet.client == "Client Standard":
-                        projet.client = u.get("nom_complet") or u.get("identifiant") or projet.client
-                    st.session_state.auth_msg = None
-                    st.session_state.modal_actif = None
-                    st.session_state.toast_msg = ("success", msg)
+                if not all([
+                    identifiant.strip(),
+                    mot_de_passe.strip(),
+                    nom_complet.strip(),
+                    organisation.strip(),
+                ]):
+                    st.session_state.auth_msg = ("error", "Tous les champs marqués (*) sont obligatoires.")
+                    st.rerun()
+                elif not _identifiant_contact_valide(identifiant):
+                    st.session_state.auth_msg = (
+                        "error",
+                        "L'identifiant doit être une adresse email valide ou un numéro de téléphone valide.",
+                    )
                     st.rerun()
                 else:
-                    st.session_state.auth_msg = ("error", msg)
-                    st.rerun()
+                    ok, msg = connecter_utilisateur(
+                        etat_session,
+                        identifiant=identifiant.strip(),
+                        mot_de_passe=mot_de_passe,
+                        nom_complet=nom_complet.strip(),
+                        organisation=organisation.strip(),
+                    )
+                    if ok:
+                        projet.client = nom_complet.strip()
+                        st.session_state.auth_msg = None
+                        st.session_state.modal_actif = None
+                        st.session_state.toast_msg = ("success", msg)
+                        st.rerun()
+                    else:
+                        st.session_state.auth_msg = ("error", msg)
+                        st.rerun()
             if fermer_conn:
                 st.session_state.auth_msg = None
                 st.session_state.modal_actif = None
@@ -403,15 +1419,15 @@ if st.session_state.modal_actif == "connexion":
 
 elif st.session_state.modal_actif == "parametres":
     with st.container(border=True):
-        st.markdown("### Paramètres Généraux & Économiques (Style HOMER)")
+        st.markdown("### Paramètres Généraux & Économiques ")
         with st.form("form_parametres_pvsizer"):
             p1, p2, p3 = st.columns(3)
             with p1:
-                themes = ["Clair", "Bleu Acier", "Sombre"]
+                theme_actuel = prefs.get("theme", "Bleu Acier")
                 th_sel = st.selectbox(
                     "Thème d'interface",
-                    themes,
-                    index=themes.index(prefs.get("theme", "Bleu Acier")) if prefs.get("theme", "Bleu Acier") in themes else 1,
+                    THEMES_DISPONIBLES,
+                    index=THEMES_DISPONIBLES.index(theme_actuel) if theme_actuel in THEMES_DISPONIBLES else 1,
                 )
                 langues = ["Français", "English"]
                 lg_sel = st.selectbox(
@@ -464,7 +1480,7 @@ elif st.session_state.modal_actif == "parametres":
                 projet.tarif_kwh = tarif_sel
                 projet.pr_estime = pr_sel
                 st.session_state.modal_actif = None
-                st.session_state.toast_msg = ("success", "Paramètres mis à jour.")
+                st.session_state.toast_msg = ("success", f"Thème '{th_sel}' et paramètres mis à jour.")
                 st.rerun()
             if ferm_p:
                 st.session_state.modal_actif = None
@@ -492,7 +1508,7 @@ elif st.session_state.modal_actif == "a_propos":
                 """
 - **Météorologie & Transposition** : Base Excel locale (`irradiations.xlsx`), géocodage & archives Open-Meteo, transposition GHI -> POA.
 - **Dimensionnement** : Bilan énergétique journalier & puissances de pointe, champ PV (série/parallèle), onduleur (Voc à Tmin, MPPT, ratio DC/AC), régulateur MPPT/PWM et parc batterie (autonomie & DoD).
-- **Simulation, Finance & PDF** : Bilan mensuel, profil 24h, scénarios kWc & inclinaisons, CAPEX/OPEX, ROI, VAN, TRI, LCOE, bilan CO2, câbles DC/AC et export PDF.
+- **Câblage, Simulation & PDF** : Sections de câbles DC/AC & chutes de tension, bilan mensuel, profil 24h, scénarios kWc & inclinaisons, CAPEX/OPEX, ROI, VAN, TRI, LCOE, bilan CO2 et export PDF.
                 """
             )
         if st.button("Fermer À propos"):
@@ -506,7 +1522,7 @@ if st.session_state.toast_msg:
 
 
 # ----------------------------------------------------------------------
-# Barre d'onglets principale (Notebook)
+# Barre d'onglets principale (Notebook) + Fil d'avancement
 # ----------------------------------------------------------------------
 onglet_courant = st.radio(
     "Navigation principale",
@@ -517,6 +1533,23 @@ onglet_courant = st.radio(
 )
 st.session_state.onglet_actif = onglet_courant
 
+etapes_etat = [
+    ("Météo", bool(projet.meteo.ville)),
+    ("Charges", len(projet.equipements) > 0),
+    ("Champ PV", projet.panneau.quantite > 0),
+    ("Onduleur", projet.onduleur.puissance_nominale_w > 0),
+    ("Batterie", projet.batterie.quantite > 0 or "Réseau" in projet.type_installation),
+    ("Simulation", bool(projet.resultats)),
+]
+prog_cols = st.columns(len(etapes_etat))
+for idx_p, (lbl_et, ok_et) in enumerate(etapes_etat):
+    with prog_cols[idx_p]:
+        cls_et = "pvs-step-pill done" if ok_et else "pvs-step-pill"
+        icone_et = "✓" if ok_et else "•"
+        st.markdown(f'<div class="{cls_et}">{icone_et} {lbl_et}</div>', unsafe_allow_html=True)
+
+st.write("")
+
 
 # ======================================================================
 # ONGLET 1 : ACCUEIL
@@ -525,49 +1558,50 @@ if onglet_courant == "Accueil":
     projets_paths = lister_projets()
     nb_projets = len(projets_paths)
 
-    with st.container(border=True):
-        c_logo, c_txt, c_act = st.columns([0.85, 6.35, 2.8])
-        with c_logo:
-            if LOGO_PATH and os.path.exists(LOGO_PATH):
-                st.image(LOGO_PATH, width=68)
-        with c_txt:
-            st.markdown('<div class="pvs-title">PVSizer PRO — Suite d\'Ingénierie Solaire & Météo</div>', unsafe_allow_html=True)
-            st.markdown(
-                '<div class="pvs-subtitle">Dimensionnement complet : Météorologie (API Open-Meteo & Base Locale), '
-                'Transposition POA, Bilan énergétique, Onduleurs MPPT, Stockage & Rentabilité.</div>',
-                unsafe_allow_html=True,
-            )
-        with c_act:
-            a1, a2, a3 = st.columns(3)
-            with a1:
-                if st.button(f"Compte ({nom_affiche or 'Invité'})", key="acc_b_conn", use_container_width=True):
-                    st.session_state.modal_actif = "connexion"
-                    st.rerun()
-            with a2:
-                if st.button("Paramètres", key="acc_b_param", use_container_width=True):
-                    st.session_state.modal_actif = "parametres"
-                    st.rerun()
-            with a3:
-                if st.button("À propos", key="acc_b_about", use_container_width=True):
-                    st.session_state.modal_actif = "a_propos"
-                    st.rerun()
+    st.markdown('<div class="pvs-hero">', unsafe_allow_html=True)
+    c_logo, c_txt, c_act = st.columns([0.95, 6.25, 2.8])
+    with c_logo:
+        _render_logo(pal, size_px=72)
+    with c_txt:
+        st.markdown('<div class="pvs-badge">☀️ Ingénierie Photovoltaïque & Météo</div>', unsafe_allow_html=True)
+        st.markdown('<div class="pvs-title">PVSizer PRO — Ingénierie Solaire & Météo</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="pvs-subtitle">Dimensionnement complet : Météorologie (API Open-Meteo & Base Locale), '
+            'Transposition POA, Bilan énergétique, Onduleurs MPPT, Stockage & Rentabilité.</div>',
+            unsafe_allow_html=True,
+        )
+    with c_act:
+        a1, a2, a3 = st.columns(3)
+        with a1:
+            if st.button(f"Compte ({nom_affiche or 'Invité'})", key="acc_b_conn", use_container_width=True):
+                st.session_state.modal_actif = "connexion"
+                st.rerun()
+        with a2:
+            if st.button("Paramètres", key="acc_b_param", use_container_width=True):
+                st.session_state.modal_actif = "parametres"
+                st.rerun()
+        with a3:
+            if st.button("À propos", key="acc_b_about", use_container_width=True):
+                st.session_state.modal_actif = "a_propos"
+                st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
 
     statut_user = (
-        f"Utilisateur connecté : {nom_affiche}"
+        f"Utilisateur connecté : <strong>{nom_affiche}</strong>"
         if nom_affiche
         else "Mode invité (Non connecté — identification requise pour ouvrir un projet)"
     )
     b_left, b_right = st.columns([7.5, 2.5])
     with b_left:
         st.markdown(
-            f'<div class="pvs-status-strip">{statut_user}  |  Thème : {prefs.get("theme", "Bleu Acier")}  |  '
-            f'Langue : {prefs.get("langue", "Français")}  |  Unités : {prefs.get("unite_systeme", "Métrique (SI)")}</div>',
+            f'<div class="pvs-status-strip">{statut_user} &nbsp;|&nbsp; Thème : <strong>{prefs.get("theme", "Bleu Acier")}</strong> &nbsp;|&nbsp; '
+            f'Langue : <strong>{prefs.get("langue", "Français")}</strong> &nbsp;|&nbsp; Unités : <strong>{prefs.get("unite_systeme", "Métrique (SI)")}</strong></div>',
             unsafe_allow_html=True,
         )
     with b_right:
         st.markdown(
-            f"<div style='text-align:right; color:#64748B; font-size:0.84rem; padding-top:4px;'>"
-            f"{nb_projets} projet{'s' if nb_projets > 1 else ''} disponible{'s' if nb_projets > 1 else ''}</div>",
+            f"<div class='pvs-status-strip' style='text-align:right;'>"
+            f"<strong>{nb_projets}</strong> projet{'s' if nb_projets > 1 else ''} disponible{'s' if nb_projets > 1 else ''}</div>",
             unsafe_allow_html=True,
         )
 
@@ -575,7 +1609,7 @@ if onglet_courant == "Accueil":
 
     with col_new:
         with st.container(border=True):
-            st.markdown("#### Nouvelle Étude Photovoltaïque")
+            st.markdown("#### ✨ Nouvelle Étude Photovoltaïque")
             st.markdown(
                 "Démarrez un nouveau dimensionnement pas à pas :\n"
                 "1. Site & Données Météorologiques (GPS / Ville / API)\n"
@@ -584,16 +1618,12 @@ if onglet_courant == "Accueil":
                 "4. Simulation annuelle & Export PDF"
             )
             if st.button("+ Créer un Nouveau Projet", key="btn_creer_projet"):
-                nouveau = ProjetPV()
-                if nom_affiche and nouveau.client == "Client Standard":
-                    nouveau.client = nom_affiche
-                st.session_state.projet = nouveau
-                _aller_onglet("Projet & Météo")
+                _reinitialiser_projet(charger_defauts_conso=True)
                 st.rerun()
 
     with col_open:
         with st.container(border=True):
-            st.markdown("#### Projets Enregistrés (projects/)")
+            st.markdown("#### 📁 Projets Enregistrés")
             noms_projets = [os.path.basename(p) for p in projets_paths]
             if noms_projets:
                 selection = st.selectbox(
@@ -614,30 +1644,33 @@ if onglet_courant == "Accueil":
                     else:
                         st.rerun()
             with r2:
-                if st.button("Parcourir (.json)", key="btn_parcourir", use_container_width=True):
-                    if not _exiger_connexion("ouvrir un projet enregistré."):
+                if st.button("Importer (.json)", key="btn_parcourir", use_container_width=True):
+                    if not _exiger_connexion("importer un fichier projet."):
+                        st.rerun()
+                    else:
+                        st.session_state.afficher_import_json = True
                         st.rerun()
             with r3:
                 if st.button("Actualiser", key="btn_actualiser", use_container_width=True):
                     st.rerun()
 
-            if _est_connecte():
+            if _est_connecte() and st.session_state.get("afficher_import_json", True):
                 uploaded = st.file_uploader(
                     "Charger un fichier projet JSON depuis le poste",
                     type=["json"],
                     key="upload_projet_json",
                 )
                 if uploaded is not None:
-                    tmp_path = os.path.join(tempfile.gettempdir(), uploaded.name)
+                    tmp_path = os.path.join(tempfile.gettempdir(), f"pvs_{uuid.uuid4().hex[:8]}_{uploaded.name}")
                     with open(tmp_path, "wb") as f_tmp:
                         f_tmp.write(uploaded.getbuffer())
                     _charger_fichier_projet(tmp_path)
-            else:
+            elif not _est_connecte():
                 st.caption("Connectez-vous pour activer l'ouverture et l'import de fichiers projet (.json).")
 
     st.write("")
     with st.container(border=True):
-        st.markdown("#### Pipeline Ingénierie Intégré")
+        st.markdown("#### 🔧 Pipeline Ingénierie Intégré")
         etapes_pipe = [
             ("1. Projet & Météo", "Base Excel / API Open-Meteo<br>GHI -> POA, T° Min/Max", "Projet & Météo"),
             ("2. Consommation", "Inventaire récepteurs<br>Puissance crête & Wh/j", "Consommation"),
@@ -733,34 +1766,35 @@ elif onglet_courant == "Projet & Météo":
                 if not cible_v:
                     st.warning("Veuillez saisir le nom d'une ville.")
                 else:
-                    ok_g, geo, msg_g = geocoder_ville(cible_v)
-                    if not ok_g:
-                        st.error(msg_g)
-                    else:
-                        ok_m, met, msg_m = recuperer_meteo_open_meteo(geo["latitude"], geo["longitude"])
-                        if not ok_m:
-                            st.error(msg_m)
+                    with st.spinner(f"Récupération des données météo pour {cible_v}..."):
+                        ok_g, geo, msg_g = geocoder_ville(cible_v)
+                        if not ok_g:
+                            st.error(msg_g)
                         else:
-                            projet.meteo.ville = geo["ville"]
-                            projet.meteo.pays = geo["pays"]
-                            projet.meteo.latitude = float(geo["latitude"])
-                            projet.meteo.longitude = float(geo["longitude"])
-                            projet.meteo.inclinaison_deg = round(min(45.0, max(10.0, abs(geo["latitude"]) * 0.85)), 1)
-                            projet.meteo.azimut_deg = 180.0 if geo["latitude"] >= 0 else 0.0
-                            projet.meteo.temp_min_record = float(met["temp_min_record"])
-                            projet.meteo.vitesse_vent_ms = float(met.get("vitesse_vent_ms", 3.2))
-                            projet.meteo.source = met["source"]
-                            projet.meteo.ghi_mensuel = met["ghi_mensuel"]
-                            projet.meteo.temp_mensuelle = met["temp_mensuelle"]
-                            projet.meteo.poa_mensuel = calculer_poa_mensuel(
-                                met["ghi_mensuel"],
-                                projet.meteo.latitude,
-                                projet.meteo.inclinaison_deg,
-                                projet.meteo.azimut_deg,
-                                projet.meteo.albedo,
-                            )
-                            st.success(f"Météo importée pour {geo['ville']} ({geo['pays']}).")
-                            st.rerun()
+                            ok_m, met, msg_m = recuperer_meteo_open_meteo(geo["latitude"], geo["longitude"])
+                            if not ok_m:
+                                st.error(msg_m)
+                            else:
+                                projet.meteo.ville = geo["ville"]
+                                projet.meteo.pays = geo["pays"]
+                                projet.meteo.latitude = float(geo["latitude"])
+                                projet.meteo.longitude = float(geo["longitude"])
+                                projet.meteo.inclinaison_deg = round(min(45.0, max(10.0, abs(geo["latitude"]) * 0.85)), 1)
+                                projet.meteo.azimut_deg = 180.0 if geo["latitude"] >= 0 else 0.0
+                                projet.meteo.temp_min_record = float(met["temp_min_record"])
+                                projet.meteo.vitesse_vent_ms = float(met.get("vitesse_vent_ms", 3.2))
+                                projet.meteo.source = met["source"]
+                                projet.meteo.ghi_mensuel = met["ghi_mensuel"]
+                                projet.meteo.temp_mensuelle = met["temp_mensuelle"]
+                                projet.meteo.poa_mensuel = calculer_poa_mensuel(
+                                    met["ghi_mensuel"],
+                                    projet.meteo.latitude,
+                                    projet.meteo.inclinaison_deg,
+                                    projet.meteo.azimut_deg,
+                                    projet.meteo.albedo,
+                                )
+                                st.success(f"Météo importée pour {geo['ville']} ({geo['pays']}).")
+                                st.rerun()
 
         st.caption(f"**Source active :** {projet.meteo.source}")
 
@@ -811,6 +1845,14 @@ elif onglet_courant == "Projet & Météo":
                 st.caption(f"POA: {poa_apercu[i]:.2f}")
                 ghi_saisis.append(vg)
                 temp_saisies.append(vt)
+
+        ghi_moy = sum(ghi_saisis) / 12.0
+        poa_moy = sum(poa_apercu) / 12.0
+        temp_moy = sum(temp_saisies) / 12.0
+        m_sum1, m_sum2, m_sum3 = st.columns(3)
+        m_sum1.metric("GHI Moyen Annuel", f"{ghi_moy:.2f} kWh/m²/j")
+        m_sum2.metric("POA Moyen Incliné", f"{poa_moy:.2f} kWh/m²/j", f"{((poa_moy - ghi_moy) / max(ghi_moy, 0.01)) * 100:+.1f}% vs GHI")
+        m_sum3.metric("Température Moyenne", f"{temp_moy:.1f} °C")
 
         b_poa, b_next = st.columns([2.2, 3.0])
         with b_poa:
@@ -901,20 +1943,40 @@ elif onglet_courant == "Consommation":
         )
 
     st.dataframe(rows_eq, use_container_width=True, hide_index=True)
+    if rows_eq:
+        st.download_button(
+            "Télécharger Bilan Consommation (.csv)",
+            data=_rows_to_csv_bytes(rows_eq),
+            file_name=f"{projet.nom_projet.replace(' ', '_')}_consommation.csv",
+            mime="text/csv",
+            key="dl_csv_conso",
+        )
 
-    col_del, col_tot, col_nxt = st.columns([2.2, 5.2, 2.2])
+    col_del, col_tot, col_nxt = st.columns([2.5, 4.9, 2.2])
     with col_del:
         if rows_eq:
-            idx_sup = st.selectbox("Supprimer ligne #", [r["Ligne"] for r in rows_eq], key="sel_del_eq")
-            if st.button("🗑️ Supprimer la ligne", key="btn_del_eq"):
-                del projet.equipements[idx_sup - 1]
+            b_d1, b_d2 = st.columns([1.4, 1.0])
+            with b_d1:
+                idx_sup = st.selectbox("Supprimer ligne #", [r["Ligne"] for r in rows_eq], key="sel_del_eq")
+            with b_d2:
+                st.write("")
+                if st.button("🗑️ Suppr.", key="btn_del_eq", use_container_width=True):
+                    del projet.equipements[idx_sup - 1]
+                    st.rerun()
+        b_def, b_clr = st.columns(2)
+        with b_def:
+            if st.button("Profil Type", key="btn_def_eq", use_container_width=True):
+                projet.equipements = [dict(item) for item in EQUIPEMENTS_PAR_DEFAUT]
+                st.rerun()
+        with b_clr:
+            if rows_eq and st.button("Vider", key="btn_clear_eq", use_container_width=True):
+                projet.equipements.clear()
                 st.rerun()
     with col_tot:
-        st.info(
-            f"**Consommation :** {projet.consommation_journaliere_kwh:.2f} kWh/j  |  "
-            f"**Puissance max :** {projet.puissance_appelee_max_w:.0f} W  |  "
-            f"**Pointe démarrage :** {projet.puissance_crete_demar_w:.0f} W"
-        )
+        m_c1, m_c2, m_c3 = st.columns(3)
+        m_c1.metric("Énergie Journalière", f"{projet.consommation_journaliere_kwh:.2f} kWh/j")
+        m_c2.metric("Puissance Max", f"{projet.puissance_appelee_max_w:.0f} W")
+        m_c3.metric("Pointe Démarrage", f"{projet.puissance_crete_demar_w:.0f} W")
     with col_nxt:
         st.write("")
         if st.button("Configurer le Champ PV ➔", key="btn_to_pv", use_container_width=True):
@@ -1077,6 +2139,10 @@ elif onglet_courant == "Onduleur":
 
     with st.container(border=True):
         st.markdown("#### Diagnostic Électrique (IEC 62548 / Température Min Site)")
+        if diag_ond["alertes"]:
+            _render_status_badge("warn", f"ALERTE ({len(diag_ond['alertes'])} point(s) à vérifier)")
+        else:
+            _render_status_badge("ok", "CONFORME : Vérifications électriques & thermiques validées")
         lignes_ond = [
             f"• Tension Voc max d'un module à Tmin ({t_min_site}°C) : {diag_ond['voc_max_module_v']} V",
             f"• Tension Voc totale d'un string à {t_min_site}°C : {diag_ond['voc_string_v']} V  (Limite onduleur : {projet.onduleur.tension_dc_max_v} V)",
@@ -1168,6 +2234,7 @@ elif onglet_courant == "Régulateur":
     with st.container(border=True):
         st.markdown("#### Diagnostic & Dimensionnement du Régulateur de Charge")
         if not projet.regulateur.actif:
+            _render_status_badge("info", "RÉGULATION MPPT INTÉGRÉE (Régulateur externe désactivé)")
             lignes_r = [
                 "MODE : Régulation MPPT intégrée à l'onduleur hybride / réseau (régulateur externe désactivé).",
                 f"• À titre indicatif pour ce champ PV ({projet.panneau.puissance_totale_kwc:.2f} kWc) sur bus {diag_reg['tension_bus_v']:.0f} V :",
@@ -1176,6 +2243,10 @@ elif onglet_courant == "Régulateur":
                 f"  - Quantité suggérée ({projet.regulateur.modele}) : {diag_reg['nb_regulateurs_recommande']} unité(s)",
             ]
         else:
+            if diag_reg["alertes"]:
+                _render_status_badge("warn", f"ALERTE ({len(diag_reg['alertes'])} point(s) à vérifier)")
+            else:
+                _render_status_badge("ok", "CONFORME : Régulateur de charge adapté au champ PV")
             lignes_r = [
                 f"• Régulateur actif : {projet.regulateur.marque} {projet.regulateur.modele} ({projet.regulateur.type_regulation}) × {projet.regulateur.quantite} unité(s)",
                 f"• Tension Voc string à Tmin ({projet.meteo.temp_min_record}°C) : {diag_reg['voc_string_v']} V  (Limite PV Max régulateur : {projet.regulateur.tension_pv_max_v} V)",
@@ -1259,9 +2330,14 @@ elif onglet_courant == "Batterie":
     with st.container(border=True):
         st.markdown("#### Synthèse du Stockage Électrochimique")
         if "Réseau" in projet.type_installation and "Hybride" not in projet.type_installation:
+            _render_status_badge("info", "SYSTÈME SANS STOCKAGE (Raccordement réseau)")
             st.info("Installation raccordée réseau sans stockage : aucun parc batterie requis (0 kWh).")
         else:
             couv_j = projet.batterie.capacite_utile_kwh / max(projet.consommation_journaliere_kwh, 0.01)
+            if couv_j >= projet.batterie.jours_autonomie:
+                _render_status_badge("ok", f"AUTONOMIE COUVERTE ({couv_j:.2f} j / {projet.batterie.jours_autonomie:.1f} j)")
+            else:
+                _render_status_badge("warn", f"AUTONOMIE INSUFFISANTE ({couv_j:.2f} j / {projet.batterie.jours_autonomie:.1f} j)")
             st.markdown(
                 f"**Capacité brute recommandée :** `{res_bat['capacite_requise_kwh']} kWh` (Bus DC `{res_bat.get('tension_bus_v', 48)} V`)  \n"
                 f"**Configuration retenue :** `{projet.batterie.quantite}` batterie(s) (`{projet.batterie.nb_serie}S × {projet.batterie.nb_parallele}P`) — "
@@ -1270,24 +2346,83 @@ elif onglet_courant == "Batterie":
                 f"**Autonomie réelle estimée :** `{couv_j:.2f} j` (cible : `{projet.batterie.jours_autonomie:.1f} j`)"
             )
 
-    if st.button("Lancer la Simulation Complète & Voir les Résultats ➔", key="btn_run_sim"):
+    if st.button("Passer au Câblage DC/AC ➔", key="btn_to_cables"):
+        _aller_onglet("Câblage DC/AC")
+        st.rerun()
+
+
+# ======================================================================
+# ONGLET 8 : CÂBLAGE DC/AC
+# ======================================================================
+elif onglet_courant == "Câblage DC/AC":
+    st.markdown("### Dimensionnement des Câbles DC / AC & Chutes de Tension")
+    res_cables = calculer_cables_et_chutes_tension(projet)
+    rows_cables = _formater_tableau_cables(res_cables)
+
+    with st.container(border=True):
+        st.markdown("#### Tableau Résultat des Câbles & Chutes de Tension")
+        if isinstance(res_cables, dict) and res_cables.get("alertes"):
+            _render_status_badge("warn", f"ALERTE CÂBLAGE ({len(res_cables['alertes'])} point(s) à vérifier)")
+        elif rows_cables:
+            _render_status_badge("ok", "NOTE DE CÂBLAGE GÉNÉRÉE")
+        if rows_cables:
+            st.dataframe(rows_cables, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Télécharger Tableau Câbles (.csv)",
+                data=_rows_to_csv_bytes(rows_cables),
+                file_name=f"{projet.nom_projet.replace(' ', '_')}_cables.csv",
+                mime="text/csv",
+                key="dl_csv_cables",
+            )
+        else:
+            st.info("Aucune donnée tabulaire de câblage disponible pour cette configuration.")
+
+        if isinstance(res_cables, dict) and res_cables.get("alertes"):
+            st.warning("\n".join(f"• {a}" for a in res_cables["alertes"]))
+
+    if st.button("Lancer la Simulation Complète & Voir les Résultats ➔", key="btn_run_sim_cables"):
         _executer_simulation()
         st.rerun()
 
 
 # ======================================================================
-# ONGLET 8 : RÉSULTATS & PDF
+# ONGLET 9 : RÉSULTATS & PDF
 # ======================================================================
 elif onglet_courant == "Résultats & PDF":
-    t_l, t_r1, t_r2 = st.columns([5.2, 2.0, 2.0])
+    t_l, t_r1, t_r2, t_r3 = st.columns([4.4, 1.8, 1.8, 1.8])
     with t_l:
         st.markdown("### Tableau de Bord, Multi-Courbes & Comparaisons")
     with t_r1:
-        if st.button("Sauvegarder Projet (.json)", key="res_btn_save", use_container_width=True):
+        if st.button("Sauvegarder (.json)", key="res_btn_save", use_container_width=True):
             p_json = sauvegarder_projet(projet)
             st.success(f"Projet enregistré : {os.path.basename(p_json)}")
     with t_r2:
         lancer_pdf = st.button("Exporter Rapport PDF", key="res_btn_pdf", use_container_width=True)
+    with t_r3:
+        st.download_button(
+            "Tout Enregistrer (.zip)",
+            data=_projet_complet_zip_bytes(
+                projet,
+                pal,
+                VUES_RESULTATS,
+                pdf_path=st.session_state.get("dernier_pdf_path"),
+            ),
+            file_name=f"{projet.nom_projet.replace(' ', '_')}_projet_complet.zip",
+            mime="application/zip",
+            key="res_btn_zip_all",
+            use_container_width=True,
+        )
+
+    st.markdown(
+        f'<div class="pvs-sheet-meta"><strong>Projet :</strong> {projet.nom_projet} &nbsp;|&nbsp; '
+        f'<strong>Client :</strong> {projet.client} &nbsp;|&nbsp; '
+        f'<strong>Site :</strong> {projet.meteo.ville} ({projet.meteo.pays}) &nbsp;|&nbsp; '
+        f'<strong>Édition :</strong> {datetime.now().strftime("%Y-%m-%d %H:%M")}</div>',
+        unsafe_allow_html=True,
+    )
+
+    if lancer_pdf and not projet.resultats:
+        _executer_simulation()
 
     if not projet.resultats:
         st.info("Aucune simulation exécutée pour ce projet.")
@@ -1297,24 +2432,16 @@ elif onglet_courant == "Résultats & PDF":
     else:
         prod = projet.resultats.get("production", {})
         eco = projet.resultats.get("economie", {})
+        cables_res = projet.resultats.get("cables")
         dev = projet.devise
-
-        modes_vue = [
-            "Production, Conso & Cash-Flow",
-            "Irradiation, Température & PR",
-            "Scénarios kWc & Inclinaisons",
-            "Profil 24h (PV, Conso & Batterie)",
-            "Surplus, Déficit & Répartition CAPEX",
-            "Coûts Cumulés & Comparatif",
-        ]
 
         with st.container(border=True):
             c_v1, c_v2 = st.columns([3.5, 6.5])
             with c_v1:
                 vue_sel = st.selectbox(
                     "Choisir une vue",
-                    modes_vue,
-                    index=modes_vue.index(st.session_state.vue_resultats) if st.session_state.vue_resultats in modes_vue else 0,
+                    VUES_RESULTATS,
+                    index=VUES_RESULTATS.index(st.session_state.vue_resultats) if st.session_state.vue_resultats in VUES_RESULTATS else 0,
                 )
                 st.session_state.vue_resultats = vue_sel
             with c_v2:
@@ -1324,7 +2451,7 @@ elif onglet_courant == "Résultats & PDF":
                 for idx_m, lbl_q in enumerate(labels_q):
                     with q_btns[idx_m]:
                         if st.button(lbl_q, key=f"q_vue_{idx_m}", use_container_width=True):
-                            st.session_state.vue_resultats = modes_vue[idx_m]
+                            st.session_state.vue_resultats = VUES_RESULTATS[idx_m]
                             st.rerun()
 
         kpi_items = [
@@ -1346,188 +2473,108 @@ elif onglet_courant == "Résultats & PDF":
 
         st.write("")
 
-        fig = Figure(figsize=(11.2, 3.8), dpi=120)
-        ax1 = fig.add_subplot(121)
-        ax2 = fig.add_subplot(122)
-        fig.subplots_adjust(wspace=0.34, bottom=0.18, top=0.86, left=0.07, right=0.94)
-
         vue = st.session_state.vue_resultats
-        mois = prod.get("mois", MOIS_NOMS)
-        x = list(range(len(mois)))
-
-        if vue == "Irradiation, Température & PR":
-            ghi_j = prod.get("ghi_journalier_kwh_m2", [g / 30.4 for g in prod.get("ghi_mensuelle_kwh_m2", [150] * 12)])
-            poa_j = prod.get("poa_journalier_kwh_m2", [q / 30.4 for q in prod.get("poa_mensuelle_kwh_m2", [160] * 12)])
-            ax1.plot(x, ghi_j, marker="o", markersize=3.5, color="#0284C7", linewidth=2, label="GHI (kWh/m²/j)")
-            ax1.plot(x, poa_j, marker="s", markersize=3.5, color="#F59E0B", linewidth=2, label="POA Incliné (kWh/m²/j)")
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(mois, fontsize=8)
-            ax1.set_ylabel("Irradiation (kWh/m²/j)", fontsize=9)
-            ax1.set_title(f"Irradiation Solaire Journalière — {projet.meteo.ville}", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=8)
-            ax1.grid(True, linestyle="--", alpha=0.4)
-
-            t_amb = prod.get("temp_ambiante_c", [27.0] * 12)
-            t_cell = prod.get("temp_cellule_c", [38.0] * 12)
-            pr_m = prod.get("pr_mensuel_pct", [80.0] * 12)
-            ax2.plot(x, t_amb, marker="o", markersize=3.5, color="#0EA5E9", linewidth=1.8, label="T° Ambiante (°C)")
-            ax2.plot(x, t_cell, marker="^", markersize=4, color="#DC2626", linewidth=1.8, label="T° Cellule (°C)")
-            ax2_pr = ax2.twinx()
-            ax2_pr.plot(x, pr_m, linestyle="--", marker="d", markersize=3.5, color="#16A34A", linewidth=1.8, label="PR (%)")
-            ax2.set_xticks(x)
-            ax2.set_xticklabels(mois, fontsize=8)
-            ax2.set_ylabel("Température (°C)", fontsize=9)
-            ax2_pr.set_ylabel("Performance Ratio (%)", fontsize=9, color="#16A34A")
-            ax2.set_title("Températures & Performance Ratio", fontsize=10, fontweight="bold")
-            l1, lb1 = ax2.get_legend_handles_labels()
-            l2, lb2 = ax2_pr.get_legend_handles_labels()
-            ax2.legend(l1 + l2, lb1 + lb2, fontsize=7.5, loc="best")
-            ax2.grid(True, linestyle="--", alpha=0.4)
-
-        elif vue == "Scénarios kWc & Inclinaisons":
-            for sc in prod.get("comparaison_scenarios", []):
-                ax1.plot(x, sc["prod_mensuelle_kwh"], marker="o", markersize=3, linewidth=1.8, label=sc["scenario"])
-            ax1.plot(x, prod.get("conso_mensuelle_kwh", [0] * 12), linestyle="--", marker="s", markersize=3, color="#DC2626", linewidth=1.8, label="Consommation (kWh)")
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(mois, fontsize=8)
-            ax1.set_ylabel("Énergie (kWh)", fontsize=9)
-            ax1.set_title("Comparaison Scénarios PV (Mensuel)", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=7.5)
-            ax1.grid(True, linestyle="--", alpha=0.4)
-
-            for inc in prod.get("comparaison_inclinaisons", []):
-                ax2.plot(x, inc["prod_mensuelle_kwh"], marker="^", markersize=4, linewidth=1.8, label=inc["label"])
-            ax2.set_xticks(x)
-            ax2.set_xticklabels(mois, fontsize=8)
-            ax2.set_ylabel("Production PV (kWh)", fontsize=9)
-            ax2.set_title("Impact de l'Inclinaison des Modules", fontsize=10, fontweight="bold")
-            ax2.legend(fontsize=8)
-            ax2.grid(True, linestyle="--", alpha=0.4)
-
-        elif vue == "Profil 24h (PV, Conso & Batterie)":
-            heures = prod.get("heures_24h", list(range(24)))
-            ax1.plot(heures, prod.get("courbe_pv_24h", [0] * 24), color="#2563EB", linewidth=2, label="Production PV (kW)")
-            ax1.plot(heures, prod.get("courbe_conso_24h", [0] * 24), color="#F59E0B", linewidth=2, label="Consommation (kW)")
-            ax1.set_xlabel("Heure de la journée (h)", fontsize=9)
-            ax1.set_ylabel("Puissance (kW)", fontsize=9)
-            ax1.set_title("Profil Journalier Moyen : PV vs Consommation", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=8)
-            ax1.grid(True, linestyle="--", alpha=0.4)
-
-            soc_24h = prod.get("courbe_batterie_24h", [75.0] * 24)
-            ax2.plot(heures, soc_24h, marker="o", markersize=3, color="#10B981", linewidth=2, label="État de charge Batterie SoC (%)")
-            ax2.fill_between(heures, soc_24h, 20, color="#10B981", alpha=0.15)
-            ax2.axhline(20, color="#EF4444", linestyle="--", linewidth=1, label="Seuil min SoC (20%)")
-            ax2.set_xlabel("Heure de la journée (h)", fontsize=9)
-            ax2.set_ylabel("SoC (%)", fontsize=9)
-            ax2.set_ylim(0, 105)
-            ax2.set_title("Dynamique Journalière Batterie (SoC)", fontsize=10, fontweight="bold")
-            ax2.legend(fontsize=8)
-            ax2.grid(True, linestyle="--", alpha=0.4)
-
-        elif vue == "Surplus, Déficit & Répartition CAPEX":
-            surplus_m = prod.get("surplus_mensuel_kwh", [0.0] * 12)
-            deficit_m = prod.get("deficit_mensuel_kwh", [0.0] * 12)
-            ax1.bar([i - 0.18 for i in x], surplus_m, width=0.36, color="#10B981", label="Surplus PV (kWh)")
-            ax1.bar([i + 0.18 for i in x], deficit_m, width=0.36, color="#EF4444", label="Déficit / Appoint (kWh)")
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(mois, fontsize=8)
-            ax1.set_ylabel("Énergie (kWh)", fontsize=9)
-            ax1.set_title("Bilan Mensuel Surplus vs Déficit", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=8)
-            ax1.grid(axis="y", linestyle="--", alpha=0.4)
-
-            postes = ["Panneaux", "Onduleur", "Batteries", "BOS / Inst."]
-            montants = [
-                eco.get("cout_pv", 0.0),
-                eco.get("cout_onduleur", 0.0),
-                eco.get("cout_batteries", 0.0),
-                eco.get("cout_annexes", eco.get("cout_divers", 0.0)),
-            ]
-            couleurs = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B"]
-            x_capex = list(range(len(postes)))
-            bars = ax2.bar(x_capex, montants, color=couleurs, width=0.48)
-            ax2.set_xticks(x_capex)
-            ax2.set_xticklabels(postes, fontsize=8.5)
-            max_m = max(montants) if montants else 0.0
-            if max_m > 0:
-                ax2.set_ylim(0, max_m * 1.18)
-                for bar, val in zip(bars, montants):
-                    ax2.text(
-                        bar.get_x() + bar.get_width() / 2.0,
-                        val + max_m * 0.025,
-                        f"{val:,.0f}",
-                        ha="center",
-                        va="bottom",
-                        fontsize=7.5,
-                        fontweight="bold",
-                    )
-            ax2.set_ylabel(f"Coût ({dev})", fontsize=9)
-            ax2.set_title("Répartition de l'Investissement (CAPEX)", fontsize=10, fontweight="bold")
-            ax2.grid(axis="y", linestyle="--", alpha=0.4)
-
-        elif vue == "Coûts Cumulés & Comparatif":
-            annees = list(range(len(eco.get("cout_sans_pv_cumule", [0] * 26))))
-            ax1.plot(annees, eco.get("cout_sans_pv_cumule", []), color="#DC2626", linewidth=2, linestyle="--", label="Coût cumulé Sans PV")
-            ax1.plot(annees, eco.get("cout_avec_pv_cumule", []), color="#1D4ED8", linewidth=2, label="Coût cumulé Avec PV (CAPEX+OPEX)")
-            ax1.set_xlabel("Années", fontsize=9)
-            ax1.set_ylabel(f"Coût cumulé ({dev})", fontsize=9)
-            ax1.set_title("Comparatif Facture Énergie : Sans PV vs Avec PV", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=8)
-            ax1.grid(True, linestyle="--", alpha=0.4)
-
-            comp_fin = eco.get("comparaison_financiere", {})
-            for cle, lib, col in [("bas", "PV -25%", "#64748B"), ("base", "PV Projet", "#10B981"), ("haut", "PV +25%", "#2563EB")]:
-                if cle in comp_fin:
-                    fc = comp_fin[cle]["flux_cumules"]
-                    ax2.plot(range(len(fc)), fc, linewidth=1.8, color=col, label=lib)
-            ax2.axhline(0, color="#475569", linewidth=1, linestyle=":")
-            ax2.set_xlabel("Années", fontsize=9)
-            ax2.set_ylabel(f"Cash-flow cumulé ({dev})", fontsize=9)
-            ax2.set_title("Cash-Flow Cumulé : Comparaison 3 Tailles PV", fontsize=10, fontweight="bold")
-            ax2.legend(fontsize=8)
-            ax2.grid(True, linestyle="--", alpha=0.4)
-
-        else:
-            ax1.bar([i - 0.18 for i in x], prod.get("prod_mensuelle_kwh", [0] * 12), width=0.36, label="Production PV (kWh)", color="#2563EB")
-            ax1.bar([i + 0.18 for i in x], prod.get("conso_mensuelle_kwh", [0] * 12), width=0.36, label="Consommation (kWh)", color="#F59E0B")
-            ax1.plot(x, prod.get("autocons_mensuelle_kwh", [0] * 12), color="#10B981", marker="o", markersize=3, linewidth=1.8, label="Autoconsommation (kWh)")
-            ax1.set_xticks(x)
-            ax1.set_xticklabels(mois, fontsize=8)
-            ax1.set_ylabel("Énergie (kWh)", fontsize=9)
-            ax1.set_title(f"Bilan Énergétique Mensuel — {projet.meteo.ville}", fontsize=10, fontweight="bold")
-            ax1.legend(fontsize=7.5)
-            ax1.grid(axis="y", linestyle="--", alpha=0.4)
-
-            flux = eco.get("flux_cumules", [0])
-            annees = list(range(len(flux)))
-            ax2.axhline(0, color="#64748B", linewidth=1, linestyle="--")
-            ax2.plot(annees, flux, marker="o", markersize=3, color="#10B981", linewidth=2, label="Cash-flow cumulé")
-            ax2.plot(annees, eco.get("cout_sans_pv_cumule", [0] * len(annees)), linestyle=":", color="#DC2626", linewidth=1.5, label="Économies cumulées vs réseau")
-            ax2.fill_between(annees, flux, 0, where=[f >= 0 for f in flux], color="#10B981", alpha=0.15)
-            ax2.fill_between(annees, flux, 0, where=[f < 0 for f in flux], color="#EF4444", alpha=0.15)
-            ax2.set_xlabel("Années d'exploitation", fontsize=9)
-            ax2.set_ylabel(f"Montant ({dev})", fontsize=9)
-            ax2.set_title("Rentabilité & Comparaison Réseau (25 ans)", fontsize=10, fontweight="bold")
-            ax2.legend(fontsize=7.5)
-            ax2.grid(True, linestyle="--", alpha=0.4)
+        fig = _construire_figure_vue(projet, pal, vue)
+        fig_arch = _construire_figure_architecture(projet, pal)
 
         with st.container(border=True):
             st.pyplot(fig, use_container_width=True)
+            dl_g1, dl_g2, dl_g3, _ = st.columns([2.2, 2.2, 2.5, 3.1])
+            slug_vue = vue.lower().replace(" ", "_").replace("&", "et").replace(",", "")
+            with dl_g1:
+                st.download_button(
+                    "Télécharger Image (.png)",
+                    data=_fig_to_bytes(fig, fmt="png", facecolor=pal["plot_bg"], dpi=180),
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_{slug_vue}.png",
+                    mime="image/png",
+                    key="dl_chart_png",
+                    use_container_width=True,
+                )
+            with dl_g2:
+                st.download_button(
+                    "Télécharger Image (.svg)",
+                    data=_fig_to_bytes(fig, fmt="svg", facecolor=pal["plot_bg"]),
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_{slug_vue}.svg",
+                    mime="image/svg+xml",
+                    key="dl_chart_svg",
+                    use_container_width=True,
+                )
+            with dl_g3:
+                st.download_button(
+                    "Toutes Courbes (.zip)",
+                    data=_toutes_courbes_zip_bytes(projet, pal, VUES_RESULTATS),
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_toutes_courbes.zip",
+                    mime="application/zip",
+                    key="dl_all_charts_zip",
+                    use_container_width=True,
+                )
+
+        with st.container(border=True):
+            st.markdown("#### Schéma d'Architecture Système")
+            arch_png = _fig_to_bytes(fig_arch, fmt="png", facecolor=pal["plot_bg"], dpi=175)
+            arch_svg = _fig_to_bytes(fig_arch, fmt="svg", facecolor=pal["plot_bg"])
+            st.image(arch_png, use_container_width=True)
+            ds1, ds2, _ = st.columns([2.2, 2.2, 5.6])
+            with ds1:
+                st.download_button(
+                    "Télécharger Schéma (.png)",
+                    data=arch_png,
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_architecture.png",
+                    mime="image/png",
+                    key="dl_schema_png",
+                    use_container_width=True,
+                )
+            with ds2:
+                st.download_button(
+                    "Télécharger Schéma (.svg)",
+                    data=arch_svg,
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_architecture.svg",
+                    mime="image/svg+xml",
+                    key="dl_schema_svg",
+                    use_container_width=True,
+                )
 
         if lancer_pdf:
-            tmp_chart = os.path.join(tempfile.gettempdir(), "pvsizer_web_chart.png")
-            fig.savefig(tmp_chart, dpi=150)
-            pdf_file = generer_rapport_pdf(projet, chart_path=tmp_chart)
-            st.success(f"Rapport PDF généré dans `reports/` : `{pdf_file}`")
-            if os.path.exists(pdf_file):
-                with open(pdf_file, "rb") as f_pdf:
-                    st.download_button(
-                        "Télécharger le Rapport PDF",
-                        data=f_pdf.read(),
-                        file_name=os.path.basename(pdf_file),
-                        mime="application/pdf",
-                    )
+            with st.spinner("Génération du rapport PDF d'ingénierie complet..."):
+                pdf_file = _generer_pdf_complet(projet, pal, fig, fig_arch)
+            st.session_state.dernier_pdf_path = pdf_file
+
+        pdf_genere = st.session_state.get("dernier_pdf_path")
+        if pdf_genere and os.path.exists(pdf_genere):
+            st.success(f"Rapport PDF prêt dans `reports/` : `{os.path.basename(pdf_genere)}`")
+            with open(pdf_genere, "rb") as f_pdf:
+                st.download_button(
+                    "Télécharger le Rapport PDF",
+                    data=f_pdf.read(),
+                    file_name=os.path.basename(pdf_genere),
+                    mime="application/pdf",
+                    key="dl_rapport_pdf",
+                )
+
+        with st.container(border=True):
+            st.markdown("#### Résumé Technique & Économique")
+            resume_txt = _generer_resume_projet(projet)
+            st.code(resume_txt, language="text")
+            st.download_button(
+                "Télécharger Résumé (.txt)",
+                data=resume_txt.encode("utf-8"),
+                file_name=f"{projet.nom_projet.replace(' ', '_')}_resume.txt",
+                mime="text/plain",
+                key="dl_resume_txt",
+            )
+
+        rows_cables_res = _formater_tableau_cables(cables_res)
+        if rows_cables_res:
+            with st.container(border=True):
+                st.markdown("#### Tableau Résultat des Câbles & Chutes de Tension")
+                st.dataframe(rows_cables_res, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "Télécharger Tableau Câbles (.csv)",
+                    data=_rows_to_csv_bytes(rows_cables_res),
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_cables_resultats.csv",
+                    mime="text/csv",
+                    key="dl_csv_cables_res",
+                )
 
         with st.container(border=True):
             st.markdown("#### Tableau Comparatif des Scénarios & Synthèse")
@@ -1551,6 +2598,14 @@ elif onglet_courant == "Résultats & PDF":
                     }
                 )
             st.dataframe(comp_rows, use_container_width=True, hide_index=True)
+            if comp_rows:
+                st.download_button(
+                    "Télécharger Tableau Scénarios (.csv)",
+                    data=_rows_to_csv_bytes(comp_rows),
+                    file_name=f"{projet.nom_projet.replace(' ', '_')}_scenarios.csv",
+                    mime="text/csv",
+                    key="dl_csv_scenarios",
+                )
 
 
 # ----------------------------------------------------------------------
@@ -1558,8 +2613,8 @@ elif onglet_courant == "Résultats & PDF":
 # ----------------------------------------------------------------------
 etat_bas = f"Connecté : {nom_affiche}" if nom_affiche else "Non connecté"
 st.markdown(
-    f'<div class="pvs-statusbar">{etat_bas}  |  Thème : {prefs.get("theme", "Bleu Acier")}  |  '
-    f'Langue : {prefs.get("langue", "Français")}  |  Unités : {prefs.get("unite_systeme", "Métrique (SI)")}  |  '
-    f'Projet : {projet.nom_projet}</div>',
+    f'<div class="pvs-statusbar">{etat_bas} &nbsp;|&nbsp; Thème : {prefs.get("theme", "Bleu Acier")} &nbsp;|&nbsp; '
+    f'Langue : {prefs.get("langue", "Français")} &nbsp;|&nbsp; Unités : {prefs.get("unite_systeme", "Métrique (SI)")} &nbsp;|&nbsp; '
+    f'Projet : <strong>{projet.nom_projet}</strong></div>',
     unsafe_allow_html=True,
 )

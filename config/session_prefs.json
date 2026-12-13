@@ -1,0 +1,74 @@
+{
+    "utilisateur_connecte": {
+        "identifiant": "younousskoin13@gmail.com",
+        "nom_complet": "Younoussa",
+        "role": "Utilisateur PVSizer PRO",
+        "organisation": "IST-Mamou",
+        "connecte_le": "2026-12-13 14:59:39"
+    },
+    "comptes": {
+        "ingenieur": {
+            "nom_complet": "Ingénieur PV",
+            "role": "Ingénieur Études Solaires",
+            "organisation": "Bureau d'Études Énergétiques",
+            "password_hash": "e6b3dc2b6b22937dad42ba77c53784fc6b4352aa721cfd898b821b3151c182e3"
+        },
+        "younousskoin13@gmail.com": {
+            "nom_complet": "Younoussa",
+            "role": "Utilisateur PVSizer PRO",
+            "organisation": "IST-Mamou",
+            "password_hash": "7d46d8a30a9d244cf9a346fb32f334095d8ec93319afa93872992d7bf37fb1e6"
+        }
+    },
+    "preferences": {
+        "theme": "Bleu Acier",
+        "langue": "Français",
+        "unite_systeme": "Métrique (SI)",
+        "auto_sauvegarde": false,
+        "derniere_mise_a_jour": "2026-12-13 14:26:20"
+    },
+    "historique_connexions": [
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younouss",
+            "date": "2026-12-13 14:11:12",
+            "action": "connexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younouss",
+            "date": "2026-12-13 14:11:25",
+            "action": "déconnexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-13 14:13:28",
+            "action": "connexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-13 14:13:44",
+            "action": "déconnexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-13 14:21:28",
+            "action": "connexion"
+        },
+        {
+            "identifiant": "ingenieur",
+            "nom_complet": "Ingénieur PV",
+            "date": "2026-12-13 14:49:14",
+            "action": "connexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-13 14:59:39",
+            "action": "connexion"
+        }
+    ]
+}

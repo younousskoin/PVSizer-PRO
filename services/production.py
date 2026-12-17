@@ -1,16 +1,36 @@
+
 """Simulation mensuelle, thermique, 24h et comparative de production photovoltaïque."""
+
 import math
-from typing import Dict, Any, List
+from typing import Any, Dict, List
+
+from config.settings import (
+    COEFF_TEMP_PUISSANCE,
+    JOURS_PAR_MOIS,
+    MOIS_NOMS,
+    NOCT_DEFAULT,
+    TEMP_STC,
+)
 from models.projet import ProjetPV
-from config.settings import MOIS_NOMS, JOURS_PAR_MOIS, COEFF_TEMP_PUISSANCE, TEMP_STC, NOCT_DEFAULT
 
 
-def _calculer_facteur_temp_mensuel(poa_kwh_m2_j: float, temp_amb: float, vent_ms: float = 3.0) -> tuple[float, float]:
+def _calculer_facteur_temp_mensuel(
+    poa_kwh_m2_j: float,
+    temp_amb: float,
+    vent_ms: float = 3.0,
+) -> tuple[float, float]:
     """Retourne (facteur_rendement_temp, t_cellule_c)."""
-    facteur_vent = max(0.80, 1.0 - 0.02 * max(0.0, vent_ms - 1.5))
-    t_cell = temp_amb + (((NOCT_DEFAULT - 20.0) / 800.0) * (poa_kwh_m2_j * 1000.0 / 6.0)) * facteur_vent
+    poa_safe = max(0.0, float(poa_kwh_m2_j))
+    amb_safe = float(temp_amb)
+    vent_safe = max(0.0, float(vent_ms))
+
+    facteur_vent = max(0.80, 1.0 - 0.02 * max(0.0, vent_safe - 1.5))
+    irradiance_equiv_wm2 = (poa_safe * 1000.0) / 6.0
+    t_cell = amb_safe + (((NOCT_DEFAULT - 20.0) / 800.0) * irradiance_equiv_wm2) * facteur_vent
     delta_t = t_cell - TEMP_STC
-    f_temp = max(0.72, 1.0 + COEFF_TEMP_PUISSANCE * delta_t)
+
+    coeff_temp = COEFF_TEMP_PUISSANCE if COEFF_TEMP_PUISSANCE <= 0 else -abs(COEFF_TEMP_PUISSANCE)
+    f_temp = max(0.72, 1.0 + coeff_temp * delta_t)
     return f_temp, t_cell
 
 
@@ -21,17 +41,36 @@ def _simuler_pour_puissance(
     ratio_pertes: float | None = None,
 ) -> Dict[str, Any]:
     meteo = projet.meteo
-    poa_list = meteo.poa_mensuel if len(meteo.poa_mensuel) == 12 else meteo.ghi_mensuel
-    ghi_list = meteo.ghi_mensuel if len(meteo.ghi_mensuel) == 12 else poa_list
-    temp_list = meteo.temp_mensuelle if len(meteo.temp_mensuelle) == 12 else [27.0] * 12
-    vent_ms = float(getattr(meteo, "vitesse_vent_ms", 3.0))
+    fallback_irrad = [4.5] * 12
 
-    conso_jour_kwh = float(projet.consommation_journaliere_kwh)
-    pr_base = max(0.50, float(projet.pr_estime)) if ratio_pertes is None else max(0.50, float(ratio_pertes))
+    if len(meteo.poa_mensuel) == 12:
+        poa_list = [max(0.0, float(x)) for x in meteo.poa_mensuel]
+    elif len(meteo.ghi_mensuel) == 12:
+        poa_list = [max(0.0, float(x)) for x in meteo.ghi_mensuel]
+    else:
+        poa_list = fallback_irrad
+
+    if len(meteo.ghi_mensuel) == 12:
+        ghi_list = [max(0.0, float(x)) for x in meteo.ghi_mensuel]
+    else:
+        ghi_list = list(poa_list)
+
+    temp_list = (
+        [float(t) for t in meteo.temp_mensuelle]
+        if len(meteo.temp_mensuelle) == 12
+        else [27.0] * 12
+    )
+    vent_ms = float(getattr(meteo, "vitesse_vent_ms", 3.0) or 3.0)
+
+    kwc_val = max(0.0, float(kwc))
+    conso_jour_kwh = max(0.0, float(projet.consommation_journaliere_kwh))
+    pr_source = float(projet.pr_estime) if ratio_pertes is None else float(ratio_pertes)
+    pr_base = max(0.50, min(0.98, pr_source))
 
     facteur_geom = 1.0
     if inclinaison is not None:
-        delta_inc = abs(float(inclinaison) - float(meteo.inclinaison_deg))
+        inc_ref = float(getattr(meteo, "inclinaison_deg", 0.0) or 0.0)
+        delta_inc = abs(float(inclinaison) - inc_ref)
         facteur_geom = max(0.75, 1.0 - 0.00045 * (delta_inc ** 1.4))
 
     prod_mensuelle: List[float] = []
@@ -44,15 +83,15 @@ def _simuler_pour_puissance(
 
     for i in range(12):
         jours = JOURS_PAR_MOIS[i]
-        poa_j = float(poa_list[i]) * facteur_geom
-        temp_amb = float(temp_list[i])
+        poa_j = poa_list[i] * facteur_geom
+        temp_amb = temp_list[i]
         f_temp, t_cell = _calculer_facteur_temp_mensuel(poa_j, temp_amb, vent_ms)
         pr_mois = min(0.95, pr_base * f_temp)
 
         t_cell_mensuelle.append(round(t_cell, 1))
         pr_mensuel.append(round(pr_mois * 100.0, 1))
 
-        prod_m = kwc * poa_j * jours * pr_mois
+        prod_m = kwc_val * poa_j * jours * pr_mois
         conso_m = conso_jour_kwh * jours
         surplus_m = max(0.0, prod_m - conso_m)
         deficit_m = max(0.0, conso_m - prod_m)
@@ -81,14 +120,15 @@ def _simuler_pour_puissance(
     courbe_appoint_24h: List[float] = []
 
     soc = 75.0
-    cap_kwh = max(1.0, float(projet.batterie.capacite_utile_kwh) if projet.batterie.capacite_utile_kwh > 0 else conso_jour_kwh)
-    poa_moy_j = (sum(float(p) for p in poa_list) / 12.0) * facteur_geom
+    cap_utile = float(getattr(projet.batterie, "capacite_utile_kwh", 0.0) or 0.0)
+    cap_kwh = max(1.0, cap_utile if cap_utile > 0 else conso_jour_kwh)
+    poa_moy_j = (sum(poa_list) / 12.0) * facteur_geom
     pr_moy = (sum(pr_mensuel) / 1200.0) if pr_mensuel else 0.78
 
     for h in heures:
         if 6 <= h <= 19:
             sol = math.exp(-((h - 12.5) ** 2) / (2 * 2.35 ** 2))
-            pv_kw = kwc * sol * (poa_moy_j / 4.5) * pr_moy
+            pv_kw = kwc_val * sol * (poa_moy_j / 4.5) * pr_moy
         else:
             pv_kw = 0.0
 
@@ -108,13 +148,13 @@ def _simuler_pour_puissance(
         courbe_appoint_24h.append(round(manque_kwh, 2))
 
     return {
-        "kwc": round(kwc, 2),
+        "kwc": round(kwc_val, 2),
         "mois": MOIS_NOMS,
-        "ghi_journalier_kwh_m2": [round(float(g), 2) for g in ghi_list],
-        "poa_journalier_kwh_m2": [round(float(p) * facteur_geom, 2) for p in poa_list],
-        "ghi_mensuelle_kwh_m2": [round(float(g) * JOURS_PAR_MOIS[i], 1) for i, g in enumerate(ghi_list)],
-        "poa_mensuelle_kwh_m2": [round(float(p) * JOURS_PAR_MOIS[i] * facteur_geom, 1) for i, p in enumerate(poa_list)],
-        "temp_ambiante_c": [round(float(t), 1) for t in temp_list],
+        "ghi_journalier_kwh_m2": [round(g, 2) for g in ghi_list],
+        "poa_journalier_kwh_m2": [round(p * facteur_geom, 2) for p in poa_list],
+        "ghi_mensuelle_kwh_m2": [round(g * JOURS_PAR_MOIS[i], 1) for i, g in enumerate(ghi_list)],
+        "poa_mensuelle_kwh_m2": [round(p * JOURS_PAR_MOIS[i] * facteur_geom, 1) for i, p in enumerate(poa_list)],
+        "temp_ambiante_c": [round(t, 1) for t in temp_list],
         "temp_cellule_c": t_cell_mensuelle,
         "pr_mensuel_pct": pr_mensuel,
         "prod_mensuelle_kwh": prod_mensuelle,
@@ -147,7 +187,8 @@ def simuler_production_annuelle(projet: ProjetPV) -> Dict[str, Any]:
     sim_bas = _simuler_pour_puissance(projet, kwc_bas)
     sim_haut = _simuler_pour_puissance(projet, kwc_haut)
 
-    inc_opt = round(abs(float(projet.meteo.latitude)) if projet.meteo.latitude else 15.0, 1)
+    lat_val = getattr(projet.meteo, "latitude", None)
+    inc_opt = round(abs(float(lat_val)), 1) if lat_val is not None else 15.0
     sim_inc_opt = _simuler_pour_puissance(projet, kwc_base, inclinaison=inc_opt)
     sim_inc_plat = _simuler_pour_puissance(projet, kwc_base, inclinaison=0.0)
 

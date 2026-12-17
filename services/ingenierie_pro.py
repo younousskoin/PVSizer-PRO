@@ -1,11 +1,16 @@
 """Module d'ingénierie électrique DC/AC, protections, bilan énergétique et finance avancée (V9)."""
 import math
-from typing import Dict, Any, List
+from typing import Any, Dict, List, Optional
+
 from models.projet import ProjetPV
 
 JOURS_PAR_MOIS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-SECTIONS_NORMALES_MM2 = [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0]
-CALIBRES_DISJONCTEURS_A = [6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400, 500, 630]
+SECTIONS_NORMALES_MM2 = [
+    1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0, 50.0, 70.0, 95.0, 120.0, 150.0, 185.0, 240.0
+]
+CALIBRES_DISJONCTEURS_A = [
+    6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400, 500, 630
+]
 
 
 def _choisir_section_normalisee(section_min_mm2: float) -> float:
@@ -22,6 +27,29 @@ def _choisir_calibre_normalise(courant_min_a: float) -> int:
     return CALIBRES_DISJONCTEURS_A[-1]
 
 
+def _calculer_tri_annuel(capex_total: float, flux_annuels: List[float]) -> Optional[float]:
+    """Calcule le TRI (%) par dichotomie si un changement de signe de VAN existe sur [-25%, +100%]."""
+    if capex_total <= 0 or not flux_annuels:
+        return None
+
+    def npv(rate: float) -> float:
+        return -capex_total + sum(cf / ((1.0 + rate) ** (idx + 1)) for idx, cf in enumerate(flux_annuels))
+
+    low, high = -0.25, 1.00
+    npv_low = npv(low)
+    npv_high = npv(high)
+    if npv_low < 0 or npv_high > 0:
+        return None
+
+    for _ in range(60):
+        mid = (low + high) / 2.0
+        if npv(mid) > 0:
+            low = mid
+        else:
+            high = mid
+    return round(((low + high) / 2.0) * 100.0, 1)
+
+
 def calculer_cables_et_chutes_tension(
     projet: ProjetPV,
     longueur_dc_m: float = 15.0,
@@ -31,69 +59,68 @@ def calculer_cables_et_chutes_tension(
     materiau: str = "Cuivre",
 ) -> Dict[str, Any]:
     """Calcule sections recommandées, chutes de tension réelles et protections DC/AC (V9)."""
-    rho = 0.01724 if "cuivre" in materiau.lower() else 0.02826  # Ohm.mm2/m
+    rho = 0.01724 if "cuivre" in (materiau or "").lower() else 0.02826
 
     pan = projet.panneau
     ond = projet.onduleur
-    nb_s = max(1, int(pan.nb_serie))
-    nb_p = max(1, int(pan.nb_parallele))
+    nb_s = max(1, int(pan.nb_serie or 1))
+    nb_p = max(1, int(pan.nb_parallele or 1))
+    l_dc = max(0.5, float(longueur_dc_m or 0.5))
+    l_ac = max(0.5, float(longueur_ac_m or 0.5))
 
-    i_dc = max(0.5, float(pan.imp_a) * nb_p)
-    isc_string = max(0.5, float(pan.isc_a) * nb_p)
-    v_dc = max(24.0, float(pan.vmp_v) * nb_s)
-    voc_string = float(pan.voc_v) * nb_s
+    i_dc = max(0.5, float(pan.imp_a or 0.0) * nb_p)
+    isc_string = max(0.5, float(pan.isc_a or 0.0) * nb_p)
+    v_dc = max(24.0, float(pan.vmp_v or 0.0) * nb_s)
+    voc_string = float(pan.voc_v or 0.0) * nb_s
 
-    dv_dc_max = v_dc * (chute_max_dc_pct / 100.0)
-    s_dc_min = (2.0 * rho * max(0.5, longueur_dc_m) * i_dc) / max(dv_dc_max, 0.05)
+    dv_dc_max = v_dc * (max(0.1, float(chute_max_dc_pct)) / 100.0)
+    s_dc_min = (2.0 * rho * l_dc * i_dc) / max(dv_dc_max, 0.05)
     section_dc_mm2 = _choisir_section_normalisee(s_dc_min)
-    chute_dc_reelle_pct = ((2.0 * rho * max(0.5, longueur_dc_m) * i_dc) / section_dc_mm2) / v_dc * 100.0
+    chute_dc_reelle_pct = ((2.0 * rho * l_dc * i_dc) / section_dc_mm2) / v_dc * 100.0
 
-    # Protections DC recommandées (fusibles gPV / disjoncteur DC / parafoudre SPD DC)
     calibre_fusible_dc_a = _choisir_calibre_normalise(isc_string * 1.25)
     tension_spd_dc_v = 1000 if voc_string > 600 else (600 if voc_string > 250 else 250)
 
-    # Côté AC (monophasé 230V ou triphasé 400V selon puissance)
-    p_ac_w = max(500.0, float(ond.puissance_nominale_w) * max(1, int(ond.quantite)))
+    p_ac_w = max(500.0, float(ond.puissance_nominale_w or 0.0) * max(1, int(ond.quantite or 1)))
     triphase = p_ac_w >= 8000.0
+    dv_ac_pct = max(0.1, float(chute_max_ac_pct))
+
     if triphase:
         v_ac = 400.0
         i_ac = p_ac_w / (math.sqrt(3.0) * v_ac * 0.95)
-        dv_ac_max = v_ac * (chute_max_ac_pct / 100.0)
-        s_ac_min = (math.sqrt(3.0) * rho * max(0.5, longueur_ac_m) * i_ac) / max(dv_ac_max, 0.05)
+        dv_ac_max = v_ac * (dv_ac_pct / 100.0)
+        s_ac_min = (math.sqrt(3.0) * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
+        chute_ac_reelle_pct = ((math.sqrt(3.0) * rho * l_ac * i_ac) / _choisir_section_normalisee(s_ac_min)) / v_ac * 100.0
     else:
         v_ac = 230.0
         i_ac = p_ac_w / (v_ac * 0.95)
-        dv_ac_max = v_ac * (chute_max_ac_pct / 100.0)
-        s_ac_min = (2.0 * rho * max(0.5, longueur_ac_m) * i_ac) / max(dv_ac_max, 0.05)
+        dv_ac_max = v_ac * (dv_ac_pct / 100.0)
+        s_ac_min = (2.0 * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
+        chute_ac_reelle_pct = ((2.0 * rho * l_ac * i_ac) / _choisir_section_normalisee(s_ac_min)) / v_ac * 100.0
 
     section_ac_mm2 = _choisir_section_normalisee(s_ac_min)
-    if triphase:
-        chute_ac_reelle_pct = ((math.sqrt(3.0) * rho * max(0.5, longueur_ac_m) * i_ac) / section_ac_mm2) / v_ac * 100.0
-    else:
-        chute_ac_reelle_pct = ((2.0 * rho * max(0.5, longueur_ac_m) * i_ac) / section_ac_mm2) / v_ac * 100.0
-
     calibre_disjoncteur_ac_a = _choisir_calibre_normalise(i_ac * 1.25)
-    puissance_crete_w = projet.puissance_crete_demar_w
+    puissance_crete_w = float(projet.puissance_crete_demar_w or 0.0)
     capacite_pointe_w = p_ac_w * 2.0
     pointe_ok = capacite_pointe_w >= puissance_crete_w
 
     return {
         "materiau": materiau,
-        "longueur_dc_m": round(longueur_dc_m, 1),
+        "longueur_dc_m": round(l_dc, 1),
         "courant_dc_a": round(i_dc, 2),
         "tension_dc_v": round(v_dc, 1),
         "voc_string_v": round(voc_string, 1),
         "section_dc_mm2": section_dc_mm2,
         "chute_dc_pct": round(chute_dc_reelle_pct, 2),
-        "dc_conforme": chute_dc_reelle_pct <= chute_max_dc_pct,
+        "dc_conforme": chute_dc_reelle_pct <= float(chute_max_dc_pct),
         "fusible_dc_a": calibre_fusible_dc_a,
         "spd_dc_v": tension_spd_dc_v,
-        "longueur_ac_m": round(longueur_ac_m, 1),
+        "longueur_ac_m": round(l_ac, 1),
         "regime_ac": "Triphasé 400V" if triphase else "Monophasé 230V",
         "courant_ac_a": round(i_ac, 2),
         "section_ac_mm2": section_ac_mm2,
         "chute_ac_pct": round(chute_ac_reelle_pct, 2),
-        "ac_conforme": chute_ac_reelle_pct <= chute_max_ac_pct,
+        "ac_conforme": chute_ac_reelle_pct <= float(chute_max_ac_pct),
         "disjoncteur_ac_a": calibre_disjoncteur_ac_a,
         "puissance_pointe_appel_w": round(puissance_crete_w, 0),
         "capacite_pointe_onduleur_w": round(capacite_pointe_w, 0),
@@ -109,53 +136,54 @@ def construire_nomenclature_bom(projet: ProjetPV) -> List[Dict[str, Any]]:
     reg = getattr(projet, "regulateur", None)
     bom: List[Dict[str, Any]] = []
 
-    if pan.quantite > 0:
+    if int(pan.quantite or 0) > 0:
         bom.append({
             "poste": "Champ PV",
-            "designation": f"{pan.marque} {pan.modele} ({pan.puissance_wc:.0f} Wc)",
+            "designation": f"{pan.marque} {pan.modele} ({float(pan.puissance_wc or 0.0):.0f} Wc)",
             "unite": "unité",
             "quantite": int(pan.quantite),
-            "prix_unitaire": round(float(pan.prix_unitaire), 2),
-            "total": round(float(pan.cout_total), 2),
+            "prix_unitaire": round(float(pan.prix_unitaire or 0.0), 2),
+            "total": round(float(pan.cout_total or 0.0), 2),
         })
 
-    if ond.quantite > 0:
+    if int(ond.quantite or 0) > 0:
         bom.append({
             "poste": "Conversion",
-            "designation": f"{ond.marque} {ond.modele} ({ond.type_onduleur}, {ond.puissance_nominale_w:.0f} W)",
+            "designation": f"{ond.marque} {ond.modele} ({ond.type_onduleur}, {float(ond.puissance_nominale_w or 0.0):.0f} W)",
             "unite": "unité",
             "quantite": int(ond.quantite),
-            "prix_unitaire": round(float(ond.prix_unitaire), 2),
-            "total": round(float(ond.cout_total), 2),
+            "prix_unitaire": round(float(ond.prix_unitaire or 0.0), 2),
+            "total": round(float(ond.cout_total or 0.0), 2),
         })
 
-    if reg and getattr(reg, "actif", False) and reg.quantite > 0:
+    if reg and getattr(reg, "actif", False) and int(reg.quantite or 0) > 0:
         bom.append({
             "poste": "Régulation Charge",
-            "designation": f"{reg.marque} {reg.modele} ({reg.type_regulation}, {reg.courant_max_a:.0f}A / {reg.tension_pv_max_v:.0f}V)",
+            "designation": f"{reg.marque} {reg.modele} ({reg.type_regulation}, {float(reg.courant_max_a or 0.0):.0f}A / {float(reg.tension_pv_max_v or 0.0):.0f}V)",
             "unite": "unité",
             "quantite": int(reg.quantite),
-            "prix_unitaire": round(float(reg.prix_unitaire), 2),
-            "total": round(float(reg.cout_total), 2),
+            "prix_unitaire": round(float(reg.prix_unitaire or 0.0), 2),
+            "total": round(float(reg.cout_total or 0.0), 2),
         })
 
-    if bat.quantite > 0:
+    if int(bat.quantite or 0) > 0:
         bom.append({
             "poste": "Stockage",
-            "designation": f"{bat.marque} {bat.modele} ({bat.technologie}, {bat.energie_wh:.0f} Wh)",
+            "designation": f"{bat.marque} {bat.modele} ({bat.technologie}, {float(bat.energie_wh or 0.0):.0f} Wh)",
             "unite": "unité",
             "quantite": int(bat.quantite),
-            "prix_unitaire": round(float(bat.prix_unitaire), 2),
-            "total": round(float(bat.cout_total), 2),
+            "prix_unitaire": round(float(bat.prix_unitaire or 0.0), 2),
+            "total": round(float(bat.cout_total or 0.0), 2),
         })
 
+    cout_divers = float(projet.cout_installation_divers or 0.0)
     bom.append({
         "poste": "BOS & Génie Civil",
         "designation": "Structures de montage, coffrets DC/AC, protections foudre/SPD, câblage & pose",
         "unite": "forfait",
         "quantite": 1,
-        "prix_unitaire": round(float(projet.cout_installation_divers), 2),
-        "total": round(float(projet.cout_installation_divers), 2),
+        "prix_unitaire": round(cout_divers, 2),
+        "total": round(cout_divers, 2),
     })
 
     return bom
@@ -172,11 +200,17 @@ def analyser_rentabilite_avancee(
     """Calcule CAPEX, OPEX, remplacements périodiques, cash-flows cumulés, VAN, ROI, TRI et LCOE."""
     bom = construire_nomenclature_bom(projet)
     capex_total = sum(item["total"] for item in bom)
-    opex_annuel = capex_total * (opex_annuel_pct / 100.0)
-    cout_remplacement_bat = projet.batterie.cout_total
+    opex_annuel = capex_total * (float(opex_annuel_pct) / 100.0)
 
-    conso_annuelle_kwh = projet.consommation_journaliere_kwh * 365.0
-    tarif_base = max(0.01, float(projet.tarif_kwh))
+    reg = getattr(projet, "regulateur", None)
+    cout_regulateurs = (
+        float(reg.cout_total or 0.0) if (reg and getattr(reg, "actif", False) and int(reg.quantite or 0) > 0) else 0.0
+    )
+    cout_remplacement_bat = float(projet.batterie.cout_total or 0.0)
+
+    conso_annuelle_kwh = max(0.0, float(projet.consommation_journaliere_kwh or 0.0)) * 365.0
+    prod_base = max(0.0, float(prod_annuelle_kwh or 0.0))
+    tarif_base = max(0.01, float(projet.tarif_kwh or 0.01))
     degradation_annuelle = 0.005
 
     flux_annuels: List[float] = []
@@ -194,16 +228,20 @@ def analyser_rentabilite_avancee(
 
     for an in range(1, 26):
         fact_deg = (1.0 - degradation_annuelle) ** (an - 1)
-        fact_inf = (1.0 + inflation_tarif_pct / 100.0) ** (an - 1)
-        fact_act = (1.0 + taux_actualisation) ** an
+        fact_inf = (1.0 + float(inflation_tarif_pct) / 100.0) ** (an - 1)
+        fact_act = (1.0 + float(taux_actualisation)) ** an
 
-        prod_an = prod_annuelle_kwh * fact_deg
+        prod_an = prod_base * fact_deg
         autocons_an = min(prod_an, conso_annuelle_kwh)
         surplus_an = max(0.0, prod_an - autocons_an)
         tarif_an = tarif_base * fact_inf
 
         facture_sans_pv = conso_annuelle_kwh * tarif_an
-        remplacement_an = cout_remplacement_bat if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25) else 0.0
+        remplacement_an = (
+            cout_remplacement_bat
+            if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25)
+            else 0.0
+        )
         economie_an = autocons_an * tarif_an + surplus_an * (tarif_an * 0.60)
         flux_net = economie_an - opex_annuel - remplacement_an
         facture_avec_pv = max(0.0, facture_sans_pv - economie_an) + opex_annuel + remplacement_an
@@ -225,41 +263,41 @@ def analyser_rentabilite_avancee(
         cout_sans_pv_cumule.append(round(sans_pv_cum, 2))
         cout_avec_pv_cumule.append(round(avec_pv_cum, 2))
 
-    tri_pct = None
-    low, high = -0.25, 1.00
-    for _ in range(60):
-        mid = (low + high) / 2.0
-        npv_test = -capex_total + sum(cf / ((1.0 + mid) ** (idx + 1)) for idx, cf in enumerate(flux_annuels))
-        if npv_test > 0:
-            low = mid
-        else:
-            high = mid
-    tri_pct = round(((low + high) / 2.0) * 100.0, 1)
-
+    tri_pct = _calculer_tri_annuel(capex_total, flux_annuels)
     lcoe = (cout_actualise / energie_actualisee) if energie_actualisee > 0 else 0.0
-    co2_evite_t_an = (prod_annuelle_kwh * 0.45) / 1000.0
+    co2_evite_t_an = (prod_base * 0.45) / 1000.0
 
-    comparaison_financiere = {}
-    for cle, ratio in [("bas", 0.75), ("base", 1.0), ("haut", 1.25)]:
-        cap_s = capex_total * ratio
-        opex_s = cap_s * (opex_annuel_pct / 100.0)
+    scenarios = [
+        ("bas", 1.15, 0.85),
+        ("base", 1.00, 1.00),
+        ("haut", 0.90, 1.15),
+    ]
+    comparaison_financiere: Dict[str, Any] = {}
+    for cle, ratio_cap, ratio_prod in scenarios:
+        cap_s = capex_total * ratio_cap
+        opex_s = cap_s * (float(opex_annuel_pct) / 100.0)
+        remp_s_unitaire = cout_remplacement_bat * ratio_cap
         cum_s = -cap_s
         van_s = -cap_s
         fc_s = [-round(cap_s, 2)]
         roi_s = None
         for an in range(1, 26):
-            prod_s = (prod_annuelle_kwh * ratio) * ((1.0 - degradation_annuelle) ** (an - 1))
-            tarif_s = tarif_base * ((1.0 + inflation_tarif_pct / 100.0) ** (an - 1))
+            prod_s = (prod_base * ratio_prod) * ((1.0 - degradation_annuelle) ** (an - 1))
+            tarif_s = tarif_base * ((1.0 + float(inflation_tarif_pct) / 100.0) ** (an - 1))
             auto_s = min(prod_s, conso_annuelle_kwh)
             surp_s = max(0.0, prod_s - auto_s)
             econ_s = auto_s * tarif_s + surp_s * (tarif_s * 0.60)
-            remp_s = (cout_remplacement_bat * ratio) if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25) else 0.0
+            remp_s = (
+                remp_s_unitaire
+                if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25)
+                else 0.0
+            )
             cf_s = econ_s - opex_s - remp_s
             prev_s = cum_s
             cum_s += cf_s
             if roi_s is None and cum_s >= 0 and cf_s > 0:
                 roi_s = round((an - 1) + ((-prev_s) / cf_s), 1)
-            van_s += cf_s / ((1.0 + taux_actualisation) ** an)
+            van_s += cf_s / ((1.0 + float(taux_actualisation)) ** an)
             fc_s.append(round(cum_s, 2))
         comparaison_financiere[cle] = {
             "capex": round(cap_s, 2),
@@ -270,11 +308,11 @@ def analyser_rentabilite_avancee(
 
     return {
         "bom": bom,
-        "cout_pv": round(float(projet.panneau.cout_total), 2),
-        "cout_onduleur": round(float(projet.onduleur.cout_total), 2),
-        "cout_regulateurs": round(float(projet.regulateur.cout_total), 2) if hasattr(projet, "regulateur") else 0.0,
-        "cout_batteries": round(float(projet.batterie.cout_total), 2),
-        "cout_annexes": round(float(projet.cout_installation_divers), 2),
+        "cout_pv": round(float(projet.panneau.cout_total or 0.0), 2),
+        "cout_onduleur": round(float(projet.onduleur.cout_total or 0.0), 2),
+        "cout_regulateurs": round(cout_regulateurs, 2),
+        "cout_batteries": round(cout_remplacement_bat, 2),
+        "cout_annexes": round(float(projet.cout_installation_divers or 0.0), 2),
         "capex_total": round(capex_total, 2),
         "opex_annuel": round(opex_annuel, 2),
         "roi_annees": roi_annees if roi_annees is not None else "> 25",

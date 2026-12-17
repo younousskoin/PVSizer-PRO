@@ -2,7 +2,7 @@
 
 import os
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from config.settings import LOGO_PATH, PROJECTS_DIR
@@ -36,7 +36,7 @@ class AccueilFrame(ttk.Frame):
 
         ttk.Label(
             title_box,
-            text="SolarDesignPro — Ingénierie Solaire & Météo",
+            text="PVSizer PRO — Ingénierie Solaire & Météo",
             font=("Segoe UI", 18, "bold"),
             foreground="#0F2642",
         ).pack(anchor="w")
@@ -227,6 +227,7 @@ class AccueilFrame(ttk.Frame):
 
     def _charger_logo(self, parent):
         if not LOGO_PATH or not os.path.exists(LOGO_PATH):
+            self.logo_photo = None
             return
         try:
             with Image.open(LOGO_PATH) as img:
@@ -240,6 +241,9 @@ class AccueilFrame(ttk.Frame):
             self.logo_photo = None
 
     def rafraichir_session(self):
+        if hasattr(self.controller, "rafraichir_etat_session") and callable(self.controller.rafraichir_etat_session):
+            self.controller.rafraichir_etat_session()
+
         etat = getattr(self.controller, "etat_session", {}) or {}
         utilisateur = etat.get("utilisateur_connecte")
         prefs = etat.get("preferences") or {}
@@ -294,7 +298,7 @@ class AccueilFrame(ttk.Frame):
         initial_dir = PROJECTS_DIR if PROJECTS_DIR and os.path.isdir(PROJECTS_DIR) else os.getcwd()
         path = filedialog.askopenfilename(
             initialdir=initial_dir,
-            title="Ouvrir un projet PVSizer",
+            title="Ouvrir un projet PVSizer PRO",
             filetypes=[("Fichiers Projet JSON", "*.json"), ("Tous les fichiers", "*.*")],
         )
         if path:

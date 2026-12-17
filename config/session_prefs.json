@@ -1,11 +1,4 @@
 {
-    "utilisateur_connecte": {
-        "identifiant": "younousskoin13@gmail.com",
-        "nom_complet": "Younouss",
-        "role": "Utilisateur PVSizer PRO",
-        "organisation": "IST-Mamou",
-        "connecte_le": "2026-12-13 18:42:47"
-    },
     "comptes": {
         "ingenieur": {
             "nom_complet": "Ingénieur PV",
@@ -14,10 +7,11 @@
             "password_hash": "e6b3dc2b6b22937dad42ba77c53784fc6b4352aa721cfd898b821b3151c182e3"
         },
         "younousskoin13@gmail.com": {
-            "nom_complet": "Younouss",
+            "nom_complet": "BALDE",
             "role": "Utilisateur PVSizer PRO",
             "organisation": "IST-Mamou",
-            "password_hash": "7d46d8a30a9d244cf9a346fb32f334095d8ec93319afa93872992d7bf37fb1e6"
+            "password_hash": "pbkdf2$120000$381a7640337bda6eb770d2646e50ba27$e19304c4307ff8cb376b78e3ae8d1e2371fd8c3ac5684dd3b69f750004adf2c7",
+            "mot_de_passe_reinitialise_le": "2026-12-17 21:57:17"
         },
         "iii": {
             "nom_complet": "iii",
@@ -30,8 +24,10 @@
         "theme": "Solaire Ambre",
         "langue": "English",
         "unite_systeme": "Métrique (SI)",
-        "auto_sauvegarde": false,
-        "derniere_mise_a_jour": "2026-12-13 20:24:43"
+        "densite": "Compact",
+        "taille_police": "Confort (+10%)",
+        "auto_sauvegarde": true,
+        "derniere_mise_a_jour": "2026-12-17 23:45:42"
     },
     "historique_connexions": [
         {
@@ -117,6 +113,56 @@
             "nom_complet": "Younouss",
             "date": "2026-12-13 18:42:47",
             "action": "connexion"
+        },
+        {
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younouss",
+            "date": "2026-12-16 19:07:48",
+            "action": "déconnexion"
+        },
+        {
+            "session_id": "30086c76",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-16 19:56:38",
+            "action": "connexion"
+        },
+        {
+            "session_id": "30086c76",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "Younoussa",
+            "date": "2026-12-16 19:56:57",
+            "action": "déconnexion"
+        },
+        {
+            "session_id": "f94f21bb",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "BALDE",
+            "date": "2026-12-16 23:29:31",
+            "action": "connexion"
+        },
+        {
+            "session_id": "",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "BALDE",
+            "date": "2026-12-17 21:57:17",
+            "action": "réinitialisation_mdp"
+        },
+        {
+            "session_id": "d4fa844e",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "BALDE",
+            "date": "2026-12-17 23:44:45",
+            "action": "connexion"
+        },
+        {
+            "session_id": "d4fa844e",
+            "identifiant": "younousskoin13@gmail.com",
+            "nom_complet": "BALDE",
+            "date": "2026-12-17 23:45:11",
+            "action": "déconnexion"
         }
-    ]
+    ],
+    "sessions_actives": {},
+    "codes_validation": {}
 }

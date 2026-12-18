@@ -1,9 +1,42 @@
 import datetime
 import os
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
 import streamlit as st
+
+
+def _lire_valeur_cfg(cles: tuple[str, ...], defaut: str = "") -> str:
+    """Lit une valeur depuis os.environ puis st.secrets (racine ou section [smtp])."""
+    for cle in cles:
+        val = os.getenv(cle)
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+
+    try:
+        secrets_obj = getattr(st, "secrets", None)
+        if secrets_obj is not None:
+            for cle in cles:
+                if cle in secrets_obj:
+                    val = secrets_obj[cle]
+                    if val is not None and str(val).strip() != "":
+                        return str(val).strip()
+
+            smtp_section = secrets_obj.get("smtp") if hasattr(secrets_obj, "get") else None
+            if smtp_section is not None and hasattr(smtp_section, "get"):
+                for cle in cles:
+                    val = smtp_section.get(cle)
+                    if val is not None and str(val).strip() != "":
+                        return str(val).strip()
+    except Exception:
+        pass
+
+    return defaut
+
+
+def _assainir_en_tete(texte: str) -> str:
+    return re.sub(r"[\r\n]+", " ", (texte or "")).strip()
 
 
 def _envoyer_email_smtp(
@@ -17,9 +50,10 @@ def _envoyer_email_smtp(
     objet: str = "",
     corps: str = "",
     pieces_jointes: list[str] | None = None,
+    reply_to: str = "",
 ) -> tuple[bool, str]:
-    dest_clean = [d.strip() for d in (destinataires or []) if d and d.strip()]
-    cc_clean = [c.strip() for c in (cc or []) if c and c.strip()]
+    dest_clean = [_assainir_en_tete(d) for d in (destinataires or []) if d and d.strip()]
+    cc_clean = [_assainir_en_tete(c) for c in (cc or []) if c and c.strip()]
 
     if not (hote or "").strip():
         return False, "Hôte SMTP manquant."
@@ -28,7 +62,7 @@ def _envoyer_email_smtp(
 
     try:
         port_int = int(port)
-        exp_addr = (expediteur or utilisateur or "").strip()
+        exp_addr = _assainir_en_tete(expediteur or utilisateur or "")
         if not exp_addr:
             return False, "Adresse expéditeur ou utilisateur SMTP manquante."
 
@@ -37,7 +71,10 @@ def _envoyer_email_smtp(
         msg["To"] = ", ".join(dest_clean)
         if cc_clean:
             msg["Cc"] = ", ".join(cc_clean)
-        msg["Subject"] = objet or "Notification PVSizer PRO"
+        reply_clean = _assainir_en_tete(reply_to)
+        if reply_clean and re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", reply_clean):
+            msg["Reply-To"] = reply_clean
+        msg["Subject"] = _assainir_en_tete(objet) or "Notification PVSizer PRO"
         msg.set_content(corps or "")
 
         for chemin_pj in pieces_jointes or []:
@@ -79,14 +116,25 @@ def _envoyer_email_smtp(
 
 
 def _charger_config_smtp() -> dict:
-    """Récupère la configuration SMTP depuis st.secrets ou les variables d'environnement."""
-    smtp_secrets = st.secrets.get("smtp", {}) if hasattr(st, "secrets") else {}
+    """Récupère la configuration SMTP depuis PVSIZER_SMTP_*, st.secrets ou SMTP_*."""
+    port_raw = _lire_valeur_cfg(("PVSIZER_SMTP_PORT", "port", "SMTP_PORT"), "587")
+    try:
+        port_int = int(port_raw)
+    except ValueError:
+        port_int = 587
+
+    utilisateur = _lire_valeur_cfg(("PVSIZER_SMTP_USER", "utilisateur", "user", "SMTP_USER"), "")
+    expediteur = (
+        _lire_valeur_cfg(("PVSIZER_SMTP_FROM", "expediteur", "from", "SMTP_FROM"), "")
+        or utilisateur
+    )
+
     return {
-        "hote": smtp_secrets.get("hote") or os.getenv("SMTP_HOST", "smtp.gmail.com"),
-        "port": int(smtp_secrets.get("port") or os.getenv("SMTP_PORT", 587)),
-        "utilisateur": smtp_secrets.get("utilisateur") or os.getenv("SMTP_USER", ""),
-        "mot_de_passe": smtp_secrets.get("mot_de_passe") or os.getenv("SMTP_PASSWORD", ""),
-        "expediteur": smtp_secrets.get("expediteur") or os.getenv("SMTP_FROM", ""),
+        "hote": _lire_valeur_cfg(("PVSIZER_SMTP_HOST", "hote", "host", "SMTP_HOST"), "smtp.gmail.com"),
+        "port": port_int,
+        "utilisateur": utilisateur,
+        "mot_de_passe": _lire_valeur_cfg(("PVSIZER_SMTP_PASSWORD", "mot_de_passe", "password", "SMTP_PASSWORD"), ""),
+        "expediteur": expediteur,
     }
 
 
@@ -101,7 +149,7 @@ def render_formulaire_message(
     st.caption(f"Destinataire configuré : **{destinataire_configure}** — Projet actif : **{projet_actif}**")
 
     with st.form("form_envoyer_message", clear_on_submit=False):
-        nom_prenom = st.text_input("Nom et prénom *", placeholder="Ex. Mamadou Bah")
+        nom_prenom = st.text_input("Nom et prénom *", placeholder="Ex. Alex")
         email_contact = st.text_input("Adresse e-mail *", placeholder="exemple@domaine.com")
         objet_demande = st.text_input("Objet de la demande *", placeholder="Ex. Demande d'étude / devis PV")
         message_texte = st.text_area("Message *", placeholder="Rédigez votre message ici...")
@@ -139,6 +187,7 @@ def render_formulaire_message(
             destinataires=[destinataire_configure],
             objet=f"[{projet_actif}] {objet_demande.strip()}",
             corps=corps_email,
+            reply_to=email_contact.strip(),
         )
 
         statut_label = "Envoyé" if ok else "Échec SMTP"

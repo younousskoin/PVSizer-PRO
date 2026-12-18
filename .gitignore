@@ -1,3 +1,7 @@
 .streamlit/
 __pycache__/
 *.pyc
+
+~$*.xlsx
+bases_pvsizer_corrigees.zip
+bases_pvsizer_corrigees/

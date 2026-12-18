@@ -32,9 +32,10 @@ COURANT_ADMISSIBLE_CU_A = {
 
 
 def _choisir_section_normalisee(section_min_mm2: float, courant_a: float = 0.0, est_cuivre: bool = True) -> float:
-    facteur_matiere = 1.0 if est_cuivre else 0.78
+    # Facteur indicatif Iz aluminium/cuivre (~0.78) pour éviter le sous-dimensionnement thermique
+    facteur_iz = 1.0 if est_cuivre else 0.78
     for s in SECTIONS_NORMALES_MM2:
-        iz = COURANT_ADMISSIBLE_CU_A.get(s, 370.0) * facteur_matiere
+        iz = COURANT_ADMISSIBLE_CU_A.get(s, 370.0) * facteur_iz
         if s >= section_min_mm2 and iz >= courant_a:
             return s
     return SECTIONS_NORMALES_MM2[-1]
@@ -100,7 +101,7 @@ def calculer_cables_et_chutes_tension(
     dv_dc_max = v_dc * (max(0.1, float(chute_max_dc_pct)) / 100.0)
     s_dc_min = (2.0 * rho * l_dc * i_dc) / max(dv_dc_max, 0.05)
     section_dc_mm2 = _choisir_section_normalisee(s_dc_min, courant_a=isc_string * 1.25, est_cuivre=est_cuivre)
-    chute_dc_reelle_pct = ((2.0 * rho * l_dc * i_dc) / section_dc_mm2) / v_dc * 100.0
+    chute_dc_arr = round(((2.0 * rho * l_dc * i_dc) / section_dc_mm2) / v_dc * 100.0, 2)
 
     calibre_fusible_dc_a = _choisir_calibre_normalise(isc_string * 1.25)
     tension_spd_dc_v = 1000 if voc_string > 600 else (600 if voc_string > 250 else 250)
@@ -115,14 +116,14 @@ def calculer_cables_et_chutes_tension(
         dv_ac_max = v_ac * (dv_ac_pct / 100.0)
         s_ac_min = (math.sqrt(3.0) * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
         section_ac_mm2 = _choisir_section_normalisee(s_ac_min, courant_a=i_ac * 1.25, est_cuivre=est_cuivre)
-        chute_ac_reelle_pct = ((math.sqrt(3.0) * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0
+        chute_ac_arr = round(((math.sqrt(3.0) * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0, 2)
     else:
         v_ac = 230.0
         i_ac = p_ac_w / (v_ac * 0.95)
         dv_ac_max = v_ac * (dv_ac_pct / 100.0)
         s_ac_min = (2.0 * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
         section_ac_mm2 = _choisir_section_normalisee(s_ac_min, courant_a=i_ac * 1.25, est_cuivre=est_cuivre)
-        chute_ac_reelle_pct = ((2.0 * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0
+        chute_ac_arr = round(((2.0 * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0, 2)
 
     calibre_disjoncteur_ac_a = _choisir_calibre_normalise(i_ac * 1.25)
     puissance_crete_w = float(projet.puissance_crete_demar_w or 0.0)
@@ -136,16 +137,16 @@ def calculer_cables_et_chutes_tension(
         "tension_dc_v": round(v_dc, 1),
         "voc_string_v": round(voc_string, 1),
         "section_dc_mm2": section_dc_mm2,
-        "chute_dc_pct": round(chute_dc_reelle_pct, 2),
-        "dc_conforme": chute_dc_reelle_pct <= float(chute_max_dc_pct),
+        "chute_dc_pct": chute_dc_arr,
+        "dc_conforme": chute_dc_arr <= round(float(chute_max_dc_pct), 2),
         "fusible_dc_a": calibre_fusible_dc_a,
         "spd_dc_v": tension_spd_dc_v,
         "longueur_ac_m": round(l_ac, 1),
         "regime_ac": "Triphasé 400V" if triphase else "Monophasé 230V",
         "courant_ac_a": round(i_ac, 2),
         "section_ac_mm2": section_ac_mm2,
-        "chute_ac_pct": round(chute_ac_reelle_pct, 2),
-        "ac_conforme": chute_ac_reelle_pct <= float(chute_max_ac_pct),
+        "chute_ac_pct": chute_ac_arr,
+        "ac_conforme": chute_ac_arr <= round(float(chute_max_ac_pct), 2),
         "disjoncteur_ac_a": calibre_disjoncteur_ac_a,
         "puissance_pointe_appel_w": round(puissance_crete_w, 0),
         "capacite_pointe_onduleur_w": round(capacite_pointe_w, 0),

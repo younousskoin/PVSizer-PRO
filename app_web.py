@@ -2135,7 +2135,6 @@ def main():
                             destinataires=[dest_mail],
                             objet=f"[{projet.nom_projet}] {objet_msg.strip()}",
                             corps=corps_email,
-                            reply_to=email_msg.strip(),
                         )
                         st.session_state.messages_envoyes.append(
                             {

@@ -373,26 +373,73 @@ def demander_code_validation(
     return True, f"Code de validation généré (valable {duree} min).", code_clair
 
 
+def _read_secret_value(keys: Tuple[str, ...], default: str = "") -> str:
+    """Lit une valeur depuis os.environ puis st.secrets (racine ou section [smtp])."""
+    for key in keys:
+        val = os.getenv(key)
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+
+    try:
+        import streamlit as st
+        secrets_obj = getattr(st, "secrets", None)
+        if secrets_obj is not None:
+            for key in keys:
+                if key in secrets_obj:
+                    val = secrets_obj[key]
+                    if val is not None and str(val).strip() != "":
+                        return str(val).strip()
+
+            smtp_section = secrets_obj.get("smtp") if hasattr(secrets_obj, "get") else None
+            if isinstance(smtp_section, dict) or (smtp_section is not None and hasattr(smtp_section, "get")):
+                for key in keys:
+                    val = smtp_section.get(key)
+                    if val is not None and str(val).strip() != "":
+                        return str(val).strip()
+    except Exception:
+        pass
+
+    return default
+
+
+def _parse_bool_flag(raw: str, default: bool) -> bool:
+    val = (raw or "").strip().lower()
+    if not val:
+        return default
+    return val in ("1", "true", "yes", "oui", "on")
+
+
 def _get_smtp_config() -> Dict[str, Any]:
-    """Récupère la configuration SMTP depuis les variables d'environnement."""
-    port_raw = os.getenv("PVSIZER_SMTP_PORT", "587").strip()
+    """Récupère la configuration SMTP depuis l'environnement ou st.secrets."""
+    port_raw = _read_secret_value(("PVSIZER_SMTP_PORT", "port", "SMTP_PORT"), "587")
     try:
         port = int(port_raw)
     except ValueError:
         port = 587
 
-    use_ssl = os.getenv("PVSIZER_SMTP_SSL", "false").strip().lower() in ("1", "true", "yes", "oui")
-    use_starttls = os.getenv("PVSIZER_SMTP_STARTTLS", "true").strip().lower() in ("1", "true", "yes", "oui")
+    use_ssl = _parse_bool_flag(
+        _read_secret_value(("PVSIZER_SMTP_SSL", "ssl", "SMTP_SSL"), ""),
+        port == 465,
+    )
+    use_starttls = _parse_bool_flag(
+        _read_secret_value(("PVSIZER_SMTP_STARTTLS", "PVSIZER_SMTP_TLS", "tls", "starttls"), ""),
+        not use_ssl,
+    )
+
+    username = _read_secret_value(("PVSIZER_SMTP_USER", "utilisateur", "user", "SMTP_USER"), "")
+    password = _read_secret_value(("PVSIZER_SMTP_PASSWORD", "mot_de_passe", "password", "SMTP_PASSWORD"), "")
+    sender = (
+        _read_secret_value(("PVSIZER_SMTP_FROM", "expediteur", "from", "SMTP_FROM"), "")
+        or username
+    )
+    host = _read_secret_value(("PVSIZER_SMTP_HOST", "hote", "host", "SMTP_HOST"), "")
 
     return {
-        "host": os.getenv("PVSIZER_SMTP_HOST", "").strip(),
+        "host": host,
         "port": port,
-        "username": os.getenv("PVSIZER_SMTP_USER", "").strip(),
-        "password": os.getenv("PVSIZER_SMTP_PASSWORD", ""),
-        "sender": (
-            os.getenv("PVSIZER_SMTP_FROM", "").strip()
-            or os.getenv("PVSIZER_SMTP_USER", "").strip()
-        ),
+        "username": username,
+        "password": password,
+        "sender": sender,
         "use_ssl": use_ssl,
         "use_starttls": use_starttls,
     }

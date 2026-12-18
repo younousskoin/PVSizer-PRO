@@ -39,6 +39,7 @@ from models.projet import ProjetPV
 from utils.excel_manager import lire_feuille_excel
 from utils.file_manager import charger_projet, lister_projets, sauvegarder_projet
 from services.session_auth import (
+from ui.contact_commercial import _charger_config_smtp, _envoyer_email_smtp
     charger_etat_session,
     connecter_utilisateur,
     deconnecter_utilisateur,
@@ -2117,316 +2118,46 @@ def main():
                     elif not _email_valide(email_msg):
                         st.error("Veuillez saisir une adresse e-mail valide.")
                     else:
+                        dest_mail = contact_commercial_courant.get("email_contact", "pvsizerpro@outlook.com")
+                        cfg_smtp = _charger_config_smtp()
+                        corps_email = (
+                            f"Projet actif : {projet.nom_projet}
+"
+                            f"De : {nom_prenom_msg.strip()} <{email_msg.strip()}>
+"
+                            f"Objet : {objet_msg.strip()}
+
+"
+                            f"Message :
+{corps_msg.strip()}"
+                        )
+                        ok_mail, retour_smtp = _envoyer_email_smtp(
+                            hote=cfg_smtp["hote"],
+                            port=cfg_smtp["port"],
+                            utilisateur=cfg_smtp["utilisateur"],
+                            mot_de_passe=cfg_smtp["mot_de_passe"],
+                            expediteur=cfg_smtp["expediteur"] or cfg_smtp["utilisateur"],
+                            destinataires=[dest_mail],
+                            objet=f"[{projet.nom_projet}] {objet_msg.strip()}",
+                            corps=corps_email,
+                            reply_to=email_msg.strip(),
+                        )
                         st.session_state.messages_envoyes.append(
                             {
                                 "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
                                 "nom_prenom": nom_prenom_msg.strip(),
                                 "email": email_msg.strip(),
+                                "destinataire": dest_mail,
                                 "objet": objet_msg.strip(),
                                 "message": corps_msg.strip(),
                                 "projet": projet.nom_projet,
+                                "statut": "Envoyé" if ok_mail else "Échec SMTP",
                             }
                         )
-                        st.success(
-                            f"Message enregistré pour « {objet_msg.strip()} » de la part de {nom_prenom_msg.strip()}."
-                        )
-
-                if fermer_msg:
-                    st.session_state.modal_actif = None
-                    st.rerun()
-
-    if st.session_state.toast_msg:
-        niv, msg = st.session_state.toast_msg
-        getattr(st, niv)(msg)
-        st.session_state.toast_msg = None
-
-    # ------------------------------------------------------------------
-    # Barre d'onglets principale (Notebook) + Fil d'avancement verrouillé
-    # ------------------------------------------------------------------
-    onglet_choisi = st.radio(
-        "Navigation principale",
-        ONGLETS,
-        index=ONGLETS.index(st.session_state.onglet_actif),
-        horizontal=True,
-        label_visibility="collapsed",
-        key=f"nav_radio_{st.session_state.nav_version}",
-    )
-    if onglet_choisi != st.session_state.onglet_actif:
-        _tenter_navigation(onglet_choisi, projet)
-        st.rerun()
-
-    onglet_courant = st.session_state.onglet_actif
-
-    etapes_etat = [
-        ("Météo", _valider_etape_onglet("Projet & Météo", projet)[0]),
-        ("Charges", _valider_etape_onglet("Consommation", projet)[0]),
-        ("Champ PV", _valider_etape_onglet("Champ PV", projet)[0]),
-        ("Onduleur", _valider_etape_onglet("Onduleur", projet)[0]),
-        ("Batterie", _valider_etape_onglet("Batterie", projet)[0]),
-        ("Simulation", bool(projet.resultats)),
-    ]
-    prog_cols = st.columns(len(etapes_etat))
-    for idx_p, (lbl_et, ok_et) in enumerate(etapes_etat):
-        with prog_cols[idx_p]:
-            cls_et = "pvs-step-pill done" if ok_et else "pvs-step-pill"
-            icone_et = "✓" if ok_et else "🔒"
-            st.markdown(f'<div class="{cls_et}">{icone_et} {lbl_et}</div>', unsafe_allow_html=True)
-
-    st.write("")
-
-    # ==================================================================
-    # ONGLET 1 : ACCUEIL
-    # ==================================================================
-    if onglet_courant == "Accueil":
-        projets_paths = lister_projets()
-        nb_projets = len(projets_paths)
-
-        st.markdown('<div class="pvs-hero">', unsafe_allow_html=True)
-        c_logo, c_txt, c_act = st.columns([0.95, 6.25, 2.8])
-        with c_logo:
-            _render_logo(pal, size_px=72)
-        with c_txt:
-            st.markdown('<div class="pvs-badge">☀️ Ingénierie Photovoltaïque & Météo</div>', unsafe_allow_html=True)
-            st.markdown('<div class="pvs-title">PVSizer PRO — Ingénierie Solaire & Météo</div>', unsafe_allow_html=True)
-            st.markdown(
-                '<div class="pvs-subtitle">Dimensionnement complet : Météorologie (API Open-Meteo & Base Locale), '
-                'Transposition POA, Bilan énergétique, Onduleurs MPPT, Stockage & Rentabilité.</div>',
-                unsafe_allow_html=True,
-            )
-        with c_act:
-            a1, a2, a3 = st.columns(3)
-            with a1:
-                if st.button(f"Compte ({nom_affiche or 'Invité'})", key="acc_b_conn", use_container_width=True):
-                    st.session_state.mode_auth = "connexion"
-                    st.session_state.modal_actif = "connexion"
-                    st.rerun()
-            with a2:
-                if st.button("Paramètres", key="acc_b_param", use_container_width=True):
-                    st.session_state.modal_actif = "parametres"
-                    st.rerun()
-            with a3:
-                if st.button("À propos", key="acc_b_about", use_container_width=True):
-                    st.session_state.modal_actif = "a_propos"
-                    st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        statut_user = (
-            f"Utilisateur connecté : <strong>{nom_affiche}</strong>"
-            if nom_affiche
-            else "Mode invité (Non connecté — identification requise pour ouvrir un projet)"
-        )
-        b_left, b_right = st.columns([7.5, 2.5])
-        with b_left:
-            st.markdown(
-                f'<div class="pvs-status-strip">{statut_user} &nbsp;|&nbsp; Thème : <strong>{theme_actif}</strong> &nbsp;|&nbsp; '
-                f'Densité : <strong>{densite_active}</strong> &nbsp;|&nbsp; Police : <strong>{taille_police_active}</strong> &nbsp;|&nbsp; '
-                f'Langue : <strong>{prefs.get("langue", "Français")}</strong> &nbsp;|&nbsp; Unités : <strong>{prefs.get("unite_systeme", "Métrique (SI)")}</strong></div>',
-                unsafe_allow_html=True,
-            )
-        with b_right:
-            st.markdown(
-                f"<div class='pvs-status-strip' style='text-align:right;'>"
-                f"<strong>{nb_projets}</strong> projet{'s' if nb_projets > 1 else ''} disponible{'s' if nb_projets > 1 else ''}</div>",
-                unsafe_allow_html=True,
-            )
-
-        col_new, col_open = st.columns(2)
-
-        with col_new:
-            with st.container(border=True):
-                st.markdown("#### ✨ Nouvelle Étude Photovoltaïque")
-                st.markdown(
-                    "Démarrez un nouveau dimensionnement pas à pas :\n"
-                    "1. Site & Données Météorologiques (GPS / Ville / API)\n"
-                    "2. Profil de consommation électrique\n"
-                    "3. Champ PV, Onduleur & Parc Batterie\n"
-                    "4. Simulation annuelle & Export PDF"
-                )
-                if st.button("+ Créer un Nouveau Projet", key="btn_creer_projet"):
-                    _reinitialiser_projet(charger_defauts_conso=True)
-                    st.rerun()
-
-        with col_open:
-            with st.container(border=True):
-                st.markdown("#### 📁 Projets Enregistrés")
-                noms_projets = [os.path.basename(p) for p in projets_paths]
-                if noms_projets:
-                    selection = st.selectbox(
-                        "Projets enregistrés",
-                        noms_projets,
-                        label_visibility="collapsed",
-                        disabled=not _est_connecte(),
-                    )
-                else:
-                    selection = None
-                    st.caption("Aucun fichier projet (.json) dans le dossier projects/.")
-
-                r1, r2, r3 = st.columns([2.2, 2.3, 1.4])
-                with r1:
-                    if st.button("Ouvrir Sélectionné", key="btn_ouvrir_sel", use_container_width=True):
-                        if _exiger_connexion("ouvrir un projet enregistré.") and selection:
-                            _charger_fichier_projet(projets_paths[noms_projets.index(selection)])
+                        if ok_mail:
+                            st.success(f"{retour_smtp} — Message enregistré pour « {objet_msg.strip()} » de la part de {nom_prenom_msg.strip()}.")
                         else:
-                            st.rerun()
-                with r2:
-                    if st.button("Importer (.json)", key="btn_parcourir", use_container_width=True):
-                        if not _exiger_connexion("importer un fichier projet."):
-                            st.rerun()
-                        else:
-                            st.session_state.afficher_import_json = not st.session_state.get("afficher_import_json", False)
-                            st.rerun()
-                with r3:
-                    if st.button("Actualiser", key="btn_actualiser", use_container_width=True):
-                        st.rerun()
-
-                if _est_connecte() and st.session_state.get("afficher_import_json", False):
-                    uploaded = st.file_uploader(
-                        "Charger un fichier projet JSON depuis le poste",
-                        type=["json"],
-                        key="upload_projet_json",
-                    )
-                    if uploaded is not None:
-                        tmp_path = os.path.join(tempfile.gettempdir(), f"pvs_{uuid.uuid4().hex[:8]}_{uploaded.name}")
-                        try:
-                            with open(tmp_path, "wb") as f_tmp:
-                                f_tmp.write(uploaded.getbuffer())
-                            _charger_fichier_projet(tmp_path)
-                        finally:
-                            if os.path.exists(tmp_path):
-                                try:
-                                    os.remove(tmp_path)
-                                except OSError:
-                                    pass
-                elif not _est_connecte():
-                    st.caption("Connectez-vous pour activer l'ouverture et l'import de fichiers projet (.json).")
-
-        st.write("")
-        with st.container(border=True):
-            st.markdown("#### 🔧 Pipeline Ingénierie Intégré")
-            etapes_pipe = [
-                ("1. Projet & Météo", "Base Excel / API Open-Meteo<br>GHI -> POA, T° Min/Max", "Projet & Météo"),
-                ("2. Consommation", "Inventaire récepteurs<br>Puissance crête & Wh/j", "Consommation"),
-                ("3. Champ PV", "Calcul kWc & Calepinage<br>Correction thermique NOCT", "Champ PV"),
-                ("4. Onduleur & Régul.", "Contrôle Voc à Tmin<br>MPPT / PWM & Ratio DC/AC", "Onduleur"),
-                ("5. Batterie", "Autonomie & DoD<br>Architecture Série/Parallèle", "Batterie"),
-                ("6. Résultats & PDF", "Graphiques 12 mois<br>VAN, ROI, LCOE & Rapport", "Résultats & PDF"),
-            ]
-            p_cols = st.columns(6)
-            for idx, (titre_e, desc_e, ong_cible) in enumerate(etapes_pipe):
-                with p_cols[idx]:
-                    st.markdown(
-                        f'<div class="pvs-pipe-card">'
-                        f'<div class="pvs-pipe-title">{titre_e}</div>'
-                        f'<div class="pvs-pipe-desc">{desc_e}</div>'
-                        f'</div>',
-                        unsafe_allow_html=True,
-                    )
-                    if st.button("Ouvrir", key=f"pipe_btn_{idx}", use_container_width=True):
-                        _aller_onglet(ong_cible)
-                        st.rerun()
-
-    # ==================================================================
-    # ONGLET 2 : PROJET & MÉTÉO
-    # ==================================================================
-    elif onglet_courant == "Projet & Météo":
-        st.markdown("### Informations Générales & Module Météorologique (GHI / POA)")
-        villes_locales = _charger_villes_locales_cache()
-        noms_villes = [f"{v.get('Ville', '')} ({v.get('Pays', '')})" for v in villes_locales]
-
-        with st.container(border=True):
-            st.markdown("#### Informations Générales & Paramètres Économiques")
-            g1, g2, g3 = st.columns(3)
-            with g1:
-                nom_p = st.text_input("Nom du projet", value=projet.nom_projet)
-                types_inst = [
-                    "Hybride (Autoconsommation + Stockage)",
-                    "Site Autonome (Off-Grid)",
-                    "Autoconsommation Réseau (Sans Batterie)",
-                ]
-                type_p = st.selectbox(
-                    "Architecture système",
-                    types_inst,
-                    index=types_inst.index(projet.type_installation) if projet.type_installation in types_inst else 0,
-                )
-            with g2:
-                client_p = st.text_input("Client / Maître d'ouvrage", value=projet.client)
-                pr_p = st.number_input("Performance Ratio (PR)", min_value=0.40, max_value=0.98, value=float(projet.pr_estime), step=0.01)
-            with g3:
-                devs = ["EUR (€)", "USD ($)", "GNF (FG)", "XOF (FCFA)", "MAD (DH)"]
-                if projet.devise not in devs:
-                    devs.append(projet.devise)
-                dev_p = st.selectbox("Devise", devs, index=devs.index(projet.devise))
-                c_t1, c_t2 = st.columns(2)
-                with c_t1:
-                    tarif_p = st.number_input("Tarif kWh réseau", min_value=0.0, value=float(projet.tarif_kwh), step=0.01)
-                with c_t2:
-                    divers_p = st.number_input("Coûts BOS / Installation", min_value=0.0, value=float(projet.cout_installation_divers), step=50.0)
-
-        with st.container(border=True):
-            st.markdown("#### Module Météorologique & Irradiation Solaire (GHI / POA)")
-            s1, s2, s3, s4 = st.columns([2.3, 1.3, 2.2, 1.7])
-            with s1:
-                ville_loc_sel = st.selectbox("Base locale Excel", ["-- Choisir --"] + noms_villes, key="sb_ville_loc")
-            with s2:
-                st.write("")
-                if st.button("Charger Base Locale", key="btn_chg_loc", use_container_width=True) and ville_loc_sel != "-- Choisir --":
-                    v = villes_locales[noms_villes.index(ville_loc_sel)]
-                    projet.meteo.ville = str(v["Ville"])
-                    projet.meteo.pays = str(v["Pays"])
-                    projet.meteo.latitude = float(v["Latitude"])
-                    projet.meteo.longitude = float(v["Longitude"])
-                    projet.meteo.inclinaison_deg = float(v["Inclinaison_Opt_deg"])
-                    projet.meteo.azimut_deg = float(v["Azimut_Opt_deg"])
-                    projet.meteo.temp_min_record = float(v["Temp_Min_C"])
-                    projet.meteo.vitesse_vent_ms = 3.2
-                    projet.meteo.source = "Base locale Excel (irradiations.xlsx)"
-                    ghi_v = [float(v[m]) for m in MOIS_NOMS]
-                    t_m = float(v["Temp_Moy_C"])
-                    projet.meteo.ghi_mensuel = ghi_v
-                    projet.meteo.temp_mensuelle = [t_m] * 12
-                    projet.meteo.poa_mensuel = calculer_poa_mensuel(
-                        ghi_v, projet.meteo.latitude, projet.meteo.inclinaison_deg, projet.meteo.azimut_deg, projet.meteo.albedo
-                    )
-                    projet.resultats = {}
-                    st.rerun()
-            with s3:
-                rech_ville = st.text_input("Recherche Monde (API Open-Meteo)", placeholder="Ex. Mamou, Conakry, Dakar...", key="txt_rech_ville")
-            with s4:
-                st.write("")
-                if st.button("🌐 Télécharger Météo Réelle", key="btn_api_meteo", use_container_width=True):
-                    cible_v = rech_ville.strip() or projet.meteo.ville.strip()
-                    if not cible_v:
-                        st.warning("Veuillez saisir le nom d'une ville.")
-                    else:
-                        with st.spinner(f"Récupération des données météo pour {cible_v}..."):
-                            ok_g, geo, msg_g = geocoder_ville(cible_v)
-                            if not ok_g:
-                                st.error(msg_g)
-                            else:
-                                ok_m, met, msg_m = recuperer_meteo_open_meteo(geo["latitude"], geo["longitude"])
-                                if not ok_m:
-                                    st.error(msg_m)
-                                else:
-                                    projet.meteo.ville = geo["ville"]
-                                    projet.meteo.pays = geo["pays"]
-                                    projet.meteo.latitude = float(geo["latitude"])
-                                    projet.meteo.longitude = float(geo["longitude"])
-                                    projet.meteo.inclinaison_deg = round(min(45.0, max(10.0, abs(geo["latitude"]) * 0.85)), 1)
-                                    projet.meteo.azimut_deg = 180.0 if geo["latitude"] >= 0 else 0.0
-                                    projet.meteo.temp_min_record = float(met["temp_min_record"])
-                                    projet.meteo.vitesse_vent_ms = float(met.get("vitesse_vent_ms", 3.2))
-                                    projet.meteo.source = met["source"]
-                                    projet.meteo.ghi_mensuel = met["ghi_mensuel"]
-                                    projet.meteo.temp_mensuelle = met["temp_mensuelle"]
-                                    projet.meteo.poa_mensuel = calculer_poa_mensuel(
-                                        met["ghi_mensuel"],
-                                        projet.meteo.latitude,
-                                        projet.meteo.inclinaison_deg,
-                                        projet.meteo.azimut_deg,
-                                        projet.meteo.albedo,
-                                    )
-                                    projet.resultats = {}
-                                    st.success(f"Météo importée pour {geo['ville']} ({geo['pays']}).")
+                            st.error(retour_smtp)
                                     st.rerun()
 
             st.caption(f"**Source active :** {projet.meteo.source}")

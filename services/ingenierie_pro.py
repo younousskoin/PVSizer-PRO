@@ -11,11 +11,31 @@ SECTIONS_NORMALES_MM2 = [
 CALIBRES_DISJONCTEURS_A = [
     6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 320, 400, 500, 630
 ]
+# Courants admissibles indicatifs (cuivre, pose usuelle) pour éviter les sections trop fines à fort courant
+COURANT_ADMISSIBLE_CU_A = {
+    1.5: 15.0,
+    2.5: 21.0,
+    4.0: 27.0,
+    6.0: 36.0,
+    10.0: 50.0,
+    16.0: 68.0,
+    25.0: 89.0,
+    35.0: 110.0,
+    50.0: 134.0,
+    70.0: 171.0,
+    95.0: 207.0,
+    120.0: 239.0,
+    150.0: 275.0,
+    185.0: 314.0,
+    240.0: 370.0,
+}
 
 
-def _choisir_section_normalisee(section_min_mm2: float) -> float:
+def _choisir_section_normalisee(section_min_mm2: float, courant_a: float = 0.0, est_cuivre: bool = True) -> float:
+    facteur_matiere = 1.0 if est_cuivre else 0.78
     for s in SECTIONS_NORMALES_MM2:
-        if s >= section_min_mm2:
+        iz = COURANT_ADMISSIBLE_CU_A.get(s, 370.0) * facteur_matiere
+        if s >= section_min_mm2 and iz >= courant_a:
             return s
     return SECTIONS_NORMALES_MM2[-1]
 
@@ -28,20 +48,22 @@ def _choisir_calibre_normalise(courant_min_a: float) -> int:
 
 
 def _calculer_tri_annuel(capex_total: float, flux_annuels: List[float]) -> Optional[float]:
-    """Calcule le TRI (%) par dichotomie si un changement de signe de VAN existe sur [-25%, +100%]."""
+    """Calcule le TRI (%) par dichotomie si un changement de signe de VAN existe sur [-50%, +300%]."""
     if capex_total <= 0 or not flux_annuels:
         return None
 
     def npv(rate: float) -> float:
+        if rate <= -0.99:
+            return float("inf")
         return -capex_total + sum(cf / ((1.0 + rate) ** (idx + 1)) for idx, cf in enumerate(flux_annuels))
 
-    low, high = -0.25, 1.00
+    low, high = -0.50, 3.00
     npv_low = npv(low)
     npv_high = npv(high)
-    if npv_low < 0 or npv_high > 0:
+    if math.isnan(npv_low) or math.isnan(npv_high) or npv_low < 0 or npv_high > 0:
         return None
 
-    for _ in range(60):
+    for _ in range(80):
         mid = (low + high) / 2.0
         if npv(mid) > 0:
             low = mid
@@ -59,7 +81,8 @@ def calculer_cables_et_chutes_tension(
     materiau: str = "Cuivre",
 ) -> Dict[str, Any]:
     """Calcule sections recommandées, chutes de tension réelles et protections DC/AC (V9)."""
-    rho = 0.01724 if "cuivre" in (materiau or "").lower() else 0.02826
+    est_cuivre = "cuivre" in (materiau or "").lower()
+    rho = 0.01724 if est_cuivre else 0.02826
 
     pan = projet.panneau
     ond = projet.onduleur
@@ -70,12 +93,13 @@ def calculer_cables_et_chutes_tension(
 
     i_dc = max(0.5, float(pan.imp_a or 0.0) * nb_p)
     isc_string = max(0.5, float(pan.isc_a or 0.0) * nb_p)
-    v_dc = max(24.0, float(pan.vmp_v or 0.0) * nb_s)
+    v_dc_calc = float(pan.vmp_v or 0.0) * nb_s
+    v_dc = v_dc_calc if v_dc_calc >= 12.0 else max(12.0, float(getattr(projet, "tension_systeme_v", 0.0) or 12.0))
     voc_string = float(pan.voc_v or 0.0) * nb_s
 
     dv_dc_max = v_dc * (max(0.1, float(chute_max_dc_pct)) / 100.0)
     s_dc_min = (2.0 * rho * l_dc * i_dc) / max(dv_dc_max, 0.05)
-    section_dc_mm2 = _choisir_section_normalisee(s_dc_min)
+    section_dc_mm2 = _choisir_section_normalisee(s_dc_min, courant_a=isc_string * 1.25, est_cuivre=est_cuivre)
     chute_dc_reelle_pct = ((2.0 * rho * l_dc * i_dc) / section_dc_mm2) / v_dc * 100.0
 
     calibre_fusible_dc_a = _choisir_calibre_normalise(isc_string * 1.25)
@@ -90,15 +114,16 @@ def calculer_cables_et_chutes_tension(
         i_ac = p_ac_w / (math.sqrt(3.0) * v_ac * 0.95)
         dv_ac_max = v_ac * (dv_ac_pct / 100.0)
         s_ac_min = (math.sqrt(3.0) * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
-        chute_ac_reelle_pct = ((math.sqrt(3.0) * rho * l_ac * i_ac) / _choisir_section_normalisee(s_ac_min)) / v_ac * 100.0
+        section_ac_mm2 = _choisir_section_normalisee(s_ac_min, courant_a=i_ac * 1.25, est_cuivre=est_cuivre)
+        chute_ac_reelle_pct = ((math.sqrt(3.0) * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0
     else:
         v_ac = 230.0
         i_ac = p_ac_w / (v_ac * 0.95)
         dv_ac_max = v_ac * (dv_ac_pct / 100.0)
         s_ac_min = (2.0 * rho * l_ac * i_ac) / max(dv_ac_max, 0.05)
-        chute_ac_reelle_pct = ((2.0 * rho * l_ac * i_ac) / _choisir_section_normalisee(s_ac_min)) / v_ac * 100.0
+        section_ac_mm2 = _choisir_section_normalisee(s_ac_min, courant_a=i_ac * 1.25, est_cuivre=est_cuivre)
+        chute_ac_reelle_pct = ((2.0 * rho * l_ac * i_ac) / section_ac_mm2) / v_ac * 100.0
 
-    section_ac_mm2 = _choisir_section_normalisee(s_ac_min)
     calibre_disjoncteur_ac_a = _choisir_calibre_normalise(i_ac * 1.25)
     puissance_crete_w = float(projet.puissance_crete_demar_w or 0.0)
     capacite_pointe_w = p_ac_w * 2.0
@@ -196,6 +221,8 @@ def analyser_rentabilite_avancee(
     inflation_tarif_pct: float = 2.5,
     opex_annuel_pct: float = 1.5,
     remplacement_bat_an: int = 8,
+    facteur_rachat_surplus: float = 0.60,
+    indexer_remplacement_inflation: bool = True,
 ) -> Dict[str, Any]:
     """Calcule CAPEX, OPEX, remplacements périodiques, cash-flows cumulés, VAN, ROI, TRI et LCOE."""
     bom = construire_nomenclature_bom(projet)
@@ -212,6 +239,7 @@ def analyser_rentabilite_avancee(
     prod_base = max(0.0, float(prod_annuelle_kwh or 0.0))
     tarif_base = max(0.01, float(projet.tarif_kwh or 0.01))
     degradation_annuelle = 0.005
+    rachat_surplus = max(0.0, float(facteur_rachat_surplus))
 
     flux_annuels: List[float] = []
     flux_cumules: List[float] = [-round(capex_total, 2)]
@@ -237,12 +265,13 @@ def analyser_rentabilite_avancee(
         tarif_an = tarif_base * fact_inf
 
         facture_sans_pv = conso_annuelle_kwh * tarif_an
+        fact_remp = fact_inf if indexer_remplacement_inflation else 1.0
         remplacement_an = (
-            cout_remplacement_bat
+            cout_remplacement_bat * fact_remp
             if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25)
             else 0.0
         )
-        economie_an = autocons_an * tarif_an + surplus_an * (tarif_an * 0.60)
+        economie_an = autocons_an * tarif_an + surplus_an * (tarif_an * rachat_surplus)
         flux_net = economie_an - opex_annuel - remplacement_an
         facture_avec_pv = max(0.0, facture_sans_pv - economie_an) + opex_annuel + remplacement_an
 
@@ -283,12 +312,14 @@ def analyser_rentabilite_avancee(
         roi_s = None
         for an in range(1, 26):
             prod_s = (prod_base * ratio_prod) * ((1.0 - degradation_annuelle) ** (an - 1))
-            tarif_s = tarif_base * ((1.0 + float(inflation_tarif_pct) / 100.0) ** (an - 1))
+            fact_inf_s = (1.0 + float(inflation_tarif_pct) / 100.0) ** (an - 1)
+            tarif_s = tarif_base * fact_inf_s
             auto_s = min(prod_s, conso_annuelle_kwh)
             surp_s = max(0.0, prod_s - auto_s)
-            econ_s = auto_s * tarif_s + surp_s * (tarif_s * 0.60)
+            econ_s = auto_s * tarif_s + surp_s * (tarif_s * rachat_surplus)
+            fact_remp_s = fact_inf_s if indexer_remplacement_inflation else 1.0
             remp_s = (
-                remp_s_unitaire
+                remp_s_unitaire * fact_remp_s
                 if (remplacement_bat_an > 0 and an % remplacement_bat_an == 0 and an < 25)
                 else 0.0
             )

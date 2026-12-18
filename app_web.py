@@ -2085,7 +2085,7 @@ def main():
                 nom_prenom_msg = st.text_input(
                     "Nom et prénom *",
                     value=nom_def,
-                    placeholder="Ex. Mamadou Bah",
+                    placeholder="Ex. Alex",
                 )
                 email_msg = st.text_input(
                     "Adresse e-mail *",

@@ -15,6 +15,7 @@ import zipfile
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyBboxPatch
 import streamlit as st
+from ui.contact_commercial import _charger_config_smtp, _envoyer_email_smtp
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
@@ -39,7 +40,6 @@ from models.projet import ProjetPV
 from utils.excel_manager import lire_feuille_excel
 from utils.file_manager import charger_projet, lister_projets, sauvegarder_projet
 from services.session_auth import (
-from ui.contact_commercial import _charger_config_smtp, _envoyer_email_smtp
     charger_etat_session,
     connecter_utilisateur,
     deconnecter_utilisateur,
@@ -2121,15 +2121,10 @@ def main():
                         dest_mail = contact_commercial_courant.get("email_contact", "pvsizerpro@outlook.com")
                         cfg_smtp = _charger_config_smtp()
                         corps_email = (
-                            f"Projet actif : {projet.nom_projet}
-"
-                            f"De : {nom_prenom_msg.strip()} <{email_msg.strip()}>
-"
-                            f"Objet : {objet_msg.strip()}
-
-"
-                            f"Message :
-{corps_msg.strip()}"
+                            f"Projet actif : {projet.nom_projet}\n"
+                            f"De : {nom_prenom_msg.strip()} <{email_msg.strip()}>\n"
+                            f"Objet : {objet_msg.strip()}\n\n"
+                            f"Message :\n{corps_msg.strip()}"
                         )
                         ok_mail, retour_smtp = _envoyer_email_smtp(
                             hote=cfg_smtp["hote"],
